@@ -104,3 +104,33 @@ async fn structured_results_include_the_winning_account_and_payload() {
     );
     client.close().await;
 }
+
+#[tokio::test]
+async fn preflight_errors_are_structured_and_have_no_attempts() {
+    let fixture = Fixture::new("");
+    let mut client = fixture.mcp().await;
+    for (args, tool, params, code) in [
+        (
+            vec!["search", "sqlite"],
+            "web_search",
+            json!({"query":"sqlite"}),
+            "no_account",
+        ),
+        (
+            vec!["fetch", "file:///tmp"],
+            "web_fetch",
+            json!({"url":"file:///tmp"}),
+            "invalid_input",
+        ),
+    ] {
+        let error = fixture.cli(&args, false).await;
+        assert_eq!(error["code"], code);
+        assert!(error["error"].is_string());
+        assert_eq!(error["attempts"], json!([]));
+        assert_eq!(
+            client.call(tool, params, false).await["structuredContent"],
+            error
+        );
+    }
+    client.close().await;
+}

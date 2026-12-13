@@ -34,9 +34,35 @@ pub struct FetchOut {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    InvalidInput,
+    NoAccount,
+    NoResults,
+    RequestRejected,
+    FetchFailed,
+}
+
+#[derive(Debug, Serialize)]
 pub struct PoolError {
+    pub code: ErrorCode,
     pub error: String,
     pub attempts: Vec<Attempt>,
+}
+
+impl PoolError {
+    pub fn new(code: ErrorCode, error: impl Into<String>) -> Self {
+        Self {
+            code,
+            error: error.into(),
+            attempts: Vec::new(),
+        }
+    }
+
+    fn with_attempts(mut self, attempts: Vec<Attempt>) -> Self {
+        self.attempts = attempts;
+        self
+    }
 }
 
 impl std::fmt::Display for PoolError {
@@ -161,19 +187,21 @@ impl Pool {
                 attempts,
             }),
             (_, Err(e)) => Err(e),
-            (None, Ok(attempts)) if attempts.is_empty() => {
-                Err(no_result("no usable search account in config", attempts))
-            }
-            (None, Ok(attempts)) => Err(no_result("no provider returned results", attempts)),
+            (None, Ok(attempts)) if attempts.is_empty() => Err(PoolError::new(
+                ErrorCode::NoAccount,
+                "no usable search account in config",
+            )),
+            (None, Ok(attempts)) => Err(PoolError::new(
+                ErrorCode::NoResults,
+                "no provider returned results",
+            )
+            .with_attempts(attempts)),
         }
     }
 
     pub async fn fetch(&self, url: &str, max_chars: usize) -> Result<FetchOut, PoolError> {
         if let Err(e) = fetch_plain::check_url(url).await {
-            return Err(PoolError {
-                error: e,
-                attempts: vec![],
-            });
+            return Err(PoolError::new(ErrorCode::InvalidInput, e));
         }
         let mut found = None;
         let attempts = self
@@ -214,7 +242,10 @@ impl Pool {
                 }
                 Err(_) => {
                     attempts.push(Attempt::plain_http(false));
-                    return Err(no_result("could not fetch the page", attempts));
+                    return Err(
+                        PoolError::new(ErrorCode::FetchFailed, "could not fetch the page")
+                            .with_attempts(attempts),
+                    );
                 }
             },
         };
@@ -337,10 +368,11 @@ impl Pool {
                     skip.insert(acc.provider);
                 }
                 Step::Stop => {
-                    return Err(no_result(
-                        &format!("{} rejected the request", acc.provider.name()),
-                        attempts,
-                    ));
+                    return Err(PoolError::new(
+                        ErrorCode::RequestRejected,
+                        format!("{} rejected the request", acc.provider.name()),
+                    )
+                    .with_attempts(attempts));
                 }
             }
         }
@@ -364,13 +396,6 @@ impl Pool {
                 note: s.note,
             })
             .collect()
-    }
-}
-
-fn no_result(msg: &str, attempts: Vec<Attempt>) -> PoolError {
-    PoolError {
-        error: msg.to_string(),
-        attempts,
     }
 }
 
