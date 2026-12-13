@@ -116,9 +116,15 @@ fn open_pool(cli: &Cli) -> Result<Pool, PoolError> {
 #[tokio::main]
 async fn main() -> Result<()> {
     // stdout carries MCP messages; logs go to stderr only.
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
+    // Dependency debug logs can include request URIs and protocol frames.
+    use tracing_subscriber::{filter::filter_fn, prelude::*};
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_filter(filter_fn(|meta| meta.target().starts_with("stillseek::"))),
+        )
+        .with(
             tracing_subscriber::EnvFilter::try_from_env("STILLSEEK_LOG")
                 .unwrap_or_else(|_| "warn".into()),
         )

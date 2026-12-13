@@ -40,7 +40,7 @@ impl fmt::Debug for Secret {
         match &self.source {
             Source::Plain(_) => f.write_str("Secret(plain, redacted)"),
             Source::Keyring(id) => write!(f, "Secret(keyring {id})"),
-            Source::Cmd(c) => write!(f, "Secret(cmd {c:?})"),
+            Source::Cmd(_) => f.write_str("Secret(cmd, redacted)"),
         }
     }
 }
@@ -114,19 +114,16 @@ async fn run_cmd(cmd: &str) -> Result<String, String> {
         c
     };
     // stdin is the MCP channel when serving; never hand it to the command.
-    c.stdin(std::process::Stdio::null()).kill_on_drop(true);
+    c.stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
     let out = tokio::time::timeout(CMD_TIMEOUT, c.output())
         .await
         .map_err(|_| format!("key_cmd took longer than {}s", CMD_TIMEOUT.as_secs()))?
         .map_err(|e| format!("key_cmd could not start: {e}"))?;
     if !out.status.success() {
-        // stderr only: stdout may hold a partial secret.
-        let err: String = String::from_utf8_lossy(&out.stderr)
-            .trim()
-            .chars()
-            .take(200)
-            .collect();
-        return Err(format!("key_cmd failed ({}): {err}", out.status));
+        // Neither output stream is safe to expose or retain on failure.
+        return Err(format!("key_cmd failed ({})", out.status));
     }
     String::from_utf8(out.stdout).map_err(|_| "key_cmd printed non-UTF-8".into())
 }
@@ -266,7 +263,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failing_cmd_reports_stderr_not_stdout_and_is_remembered() {
+    async fn failing_cmd_hides_both_streams_and_is_remembered() {
         #[cfg(windows)]
         let cmd = "Write-Output 'half-secret'; [Console]::Error.WriteLine('vault locked'); exit 3";
         #[cfg(not(windows))]
@@ -274,7 +271,9 @@ mod tests {
         let s = Secret::new(Source::Cmd(cmd.into()));
         let e = s.get().await.unwrap_err();
         assert!(
-            e.contains("vault locked") && !e.contains("half-secret"),
+            !e.contains("vault locked")
+                && !e.contains("half-secret")
+                && !format!("{s:?}").contains("half-secret"),
             "{e}"
         );
         // Second call answers from memory without running the command again.

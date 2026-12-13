@@ -166,6 +166,22 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// Some upstreams echo their request URL or authentication details.
+    /// Do not deliver those fields, even on a nominal success.
+    pub fn check_echo<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> Result<(), CallErr> {
+        if self.key.is_empty() {
+            return Ok(());
+        }
+        let encoded: String = url::form_urlencoded::byte_serialize(self.key.as_bytes()).collect();
+        if fields
+            .into_iter()
+            .any(|v| v.contains(self.key) || (encoded != self.key && v.contains(&encoded)))
+        {
+            return Err(CallErr::Decode);
+        }
+        Ok(())
+    }
+
     /// The account's base_url override (tests, proxies), else the default.
     pub fn base(&self, default: &str) -> String {
         self.base_url
@@ -233,7 +249,7 @@ fn transport_error(e: reqwest::Error) -> CallErr {
     if e.is_timeout() {
         CallErr::Timeout
     } else {
-        CallErr::Transport(e.without_url().to_string())
+        CallErr::Transport
     }
 }
 
@@ -268,10 +284,10 @@ async fn send_with_reset(rb: reqwest::RequestBuilder, brave: bool) -> Result<Res
         });
     }
     let body = crate::body::read(r, None).await.map_err(|e| match e {
-        crate::body::ReadError::TooLarge => CallErr::Decode("response too large".into()),
+        crate::body::ReadError::TooLarge => CallErr::Decode,
         crate::body::ReadError::Network(e) => transport_error(e),
     })?;
-    let json = serde_json::from_slice(&body).map_err(|e| CallErr::Decode(e.to_string()))?;
+    let json = serde_json::from_slice(&body).map_err(|_| CallErr::Decode)?;
     Ok(Resp { json, headers })
 }
 

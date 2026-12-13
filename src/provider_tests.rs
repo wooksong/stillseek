@@ -453,7 +453,7 @@ async fn oversized_success_is_not_a_result_and_errors_keep_their_status() {
             .await;
         let err = run(ProviderId::Brave, &m, "dummy").await.err().unwrap();
         match err {
-            crate::signal::CallErr::Decode(_) => assert_eq!(status, 200),
+            crate::signal::CallErr::Decode => assert_eq!(status, 200),
             crate::signal::CallErr::Http {
                 status: 401, body, ..
             } => assert_eq!(body.len(), 2000),

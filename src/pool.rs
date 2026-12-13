@@ -138,6 +138,8 @@ enum Step<T> {
 impl Pool {
     pub fn new(accounts: Vec<Account>, ledger: Ledger) -> Self {
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(30))
             .user_agent(concat!("stillseek/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -206,10 +208,18 @@ impl Pool {
                             key: &key,
                             base_url: acc.base_url.as_deref(),
                         };
-                        acc.provider.search(&ctx, &req).await.map(|o| {
+                        acc.provider.search(&ctx, &req).await.and_then(|o| {
                             let mut items = filter_domains(o.items, include, exclude);
                             items.truncate(max);
-                            (items, o.remaining)
+                            ctx.check_echo(items.iter().flat_map(|h| {
+                                [
+                                    h.title.as_str(),
+                                    h.url.as_str(),
+                                    h.snippet.as_str(),
+                                    h.published.as_deref().unwrap_or_default(),
+                                ]
+                            }))?;
+                            Ok((items, o.remaining))
                         })
                     }
                 },
@@ -260,10 +270,15 @@ impl Pool {
                         key: &key,
                         base_url: acc.base_url.as_deref(),
                     };
-                    acc.provider
-                        .fetch(&ctx, url)
-                        .await
-                        .map(|o| (o.items, o.remaining))
+                    acc.provider.fetch(&ctx, url).await.and_then(|o| {
+                        let p = &o.items;
+                        ctx.check_echo([
+                            p.title.as_deref().unwrap_or_default(),
+                            p.url.as_str(),
+                            p.content.as_str(),
+                        ])?;
+                        Ok((o.items, o.remaining))
+                    })
                 },
                 |acc, page: Page| {
                     if page.content.trim().is_empty() {
@@ -477,6 +492,7 @@ impl Pool {
         // Never forward billing credentials or URL keys on a redirect.
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| {

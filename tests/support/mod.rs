@@ -45,8 +45,11 @@ impl Fixture {
     }
 
     pub async fn mcp(&self) -> Mcp {
-        let mut child = self
-            .command()
+        self.start_mcp(self.command()).await
+    }
+
+    pub async fn start_mcp(&self, mut command: Command) -> Mcp {
+        let mut child = command
             .arg("serve")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

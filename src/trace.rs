@@ -126,8 +126,8 @@ impl Outcome {
     pub fn failure(signal: Signal, err: &CallErr) -> Self {
         let (source, http_status) = match err {
             CallErr::Http { status, .. } => (Source::ProviderResponse, Some(*status)),
-            CallErr::Transport(_) | CallErr::Timeout => (Source::Transport, None),
-            CallErr::Decode(_) => (Source::ProviderResponse, None),
+            CallErr::Transport | CallErr::Timeout => (Source::Transport, None),
+            CallErr::Decode => (Source::ProviderResponse, None),
             CallErr::Unsupported => (Source::Local, None),
         };
         let reason = match signal {
@@ -142,8 +142,8 @@ impl Outcome {
             Signal::ClientError => Failure::RequestRejected,
             Signal::Transient => match err {
                 CallErr::Timeout | CallErr::Http { status: 408, .. } => Failure::Timeout,
-                CallErr::Transport(_) => Failure::NetworkError,
-                CallErr::Decode(_) => Failure::InvalidResponse,
+                CallErr::Transport => Failure::NetworkError,
+                CallErr::Decode => Failure::InvalidResponse,
                 _ => Failure::ProviderError,
             },
         };

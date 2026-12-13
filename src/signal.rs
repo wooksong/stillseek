@@ -25,7 +25,7 @@ pub enum Signal {
 }
 
 /// An error from one provider call.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum CallErr {
     Http {
         status: u16,
@@ -33,22 +33,25 @@ pub enum CallErr {
         body: String,
     },
     Timeout,
-    Transport(String),
-    Decode(String),
+    Transport,
+    Decode,
     /// The provider has no such endpoint (e.g. no fetch).
     Unsupported,
+}
+
+impl std::fmt::Debug for CallErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
 }
 
 impl std::fmt::Display for CallErr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CallErr::Http { status, body, .. } => {
-                let b: String = body.chars().take(160).collect();
-                write!(f, "HTTP {status}: {b}")
-            }
+            CallErr::Http { status, .. } => write!(f, "HTTP {status}"),
             CallErr::Timeout => write!(f, "timeout"),
-            CallErr::Transport(e) => write!(f, "network: {e}"),
-            CallErr::Decode(e) => write!(f, "unreadable reply: {e}"),
+            CallErr::Transport => write!(f, "network error"),
+            CallErr::Decode => write!(f, "unreadable reply"),
             CallErr::Unsupported => write!(f, "not supported"),
         }
     }
@@ -62,7 +65,7 @@ pub fn by_status(status: u16, retry_after: Option<u64>) -> Signal {
         403 => Signal::AccessDenied,
         402 => Signal::Exhausted,
         429 => Signal::RateLimited(retry_after),
-        408 | 500..=599 => Signal::Transient,
+        300..=399 | 408 | 500..=599 => Signal::Transient,
         _ => Signal::ClientError,
     }
 }
@@ -74,7 +77,7 @@ pub fn default_classify(e: &CallErr) -> Signal {
             retry_after,
             ..
         } => by_status(*status, *retry_after),
-        CallErr::Timeout | CallErr::Transport(_) | CallErr::Decode(_) | CallErr::Unsupported => {
+        CallErr::Timeout | CallErr::Transport | CallErr::Decode | CallErr::Unsupported => {
             Signal::Transient
         }
     }
