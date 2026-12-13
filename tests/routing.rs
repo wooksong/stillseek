@@ -340,7 +340,7 @@ async fn failed_reservations_and_settlements_are_not_exhaustion() {
                 .await["structuredContent"]
         );
         assert_eq!(error["code"], "database_error");
-        assert!(error["error"].as_str().unwrap().contains(phase));
+        assert_eq!(error["ledger_phase"], phase);
         assert!(!error.to_string().contains("private detail"));
         let held = if phase == "settle" { 2 } else { 0 };
         let rows = f.cli(&["status"], true).await;

@@ -234,7 +234,13 @@ async fn one_firecrawl_credit_skips_search_but_still_allows_fetch() {
         .unwrap();
     assert_eq!(out.provider, "firecrawl");
     assert_eq!(out.page.content, "single page");
-    assert_eq!(p.status().unwrap()[0].remaining, Some(0));
+    let rows = p.status().unwrap();
+    assert_eq!(rows[0].remaining, Some(0));
+    assert_eq!(rows[0].requests, 1);
+    assert_eq!(
+        json!(rows[0])["estimated_cost"],
+        json!({"amount":1,"unit":"credits","source":"local_estimate"})
+    );
 }
 
 #[tokio::test]

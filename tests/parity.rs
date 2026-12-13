@@ -36,7 +36,7 @@ async fn discover_tools_and_read_status_without_resolving_credentials() {
         rows,
         json!([{
             "account":"tavily:default", "tier":2, "used":0, "remaining":20,
-            "requests":0,"uncertain":0,"local_unit":"requests","balances":[],
+            "requests":0,"uncertain":0,"local_unit":"requests","balances":[],"estimated_cost":null,
             "status":"ok", "until":null, "note":null
         }])
     );

@@ -107,12 +107,8 @@ fn open_pool(cli: &Cli) -> Result<Pool, PoolError> {
     let accounts =
         config::load(&path).map_err(|e| PoolError::new(ErrorCode::ConfigError, e.to_string()))?;
     let db = cli.db.clone().unwrap_or_else(config::default_db_path);
-    let ledger = ledger::Ledger::open(&db).map_err(|_| {
-        PoolError::new(
-            ErrorCode::DatabaseError,
-            format!("cannot open ledger {}", db.display()),
-        )
-    })?;
+    let ledger = ledger::Ledger::open(&db)
+        .map_err(|_| PoolError::database("open", format!("cannot open ledger {}", db.display())))?;
     Ok(Pool::new(accounts, ledger))
 }
 
@@ -245,6 +241,9 @@ async fn main() -> Result<()> {
                         "  local estimate: {} {} ({} uncertain); {} requests",
                         r.used, r.local_unit, r.uncertain, r.requests
                     );
+                    if r.estimated_cost.is_none() {
+                        println!("  provider cost: unknown");
+                    }
                     if let Some(result) = r.refresh {
                         println!("  lookup: {result}");
                     }

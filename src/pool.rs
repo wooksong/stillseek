@@ -50,6 +50,8 @@ pub enum ErrorCode {
 #[derive(Debug, Serialize)]
 pub struct PoolError {
     pub code: ErrorCode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ledger_phase: Option<&'static str>,
     pub error: String,
     pub attempts: Vec<Attempt>,
 }
@@ -58,9 +60,16 @@ impl PoolError {
     pub fn new(code: ErrorCode, error: impl Into<String>) -> Self {
         Self {
             code,
+            ledger_phase: None,
             error: error.into(),
             attempts: Vec::new(),
         }
+    }
+
+    pub fn database(phase: &'static str, error: impl Into<String>) -> Self {
+        let mut result = Self::new(ErrorCode::DatabaseError, error);
+        result.ledger_phase = Some(phase);
+        result
     }
 
     fn with_attempts(mut self, attempts: Vec<Attempt>) -> Self {
@@ -80,12 +89,20 @@ impl std::fmt::Display for PoolError {
 }
 
 #[derive(Debug, Serialize)]
+pub struct EstimatedCost {
+    amount: u64,
+    unit: &'static str,
+    source: &'static str,
+}
+
+#[derive(Debug, Serialize)]
 pub struct AccountStatus {
     pub account: String,
     pub tier: u8,
     pub used: u64,
     pub requests: u64,
     pub uncertain: u64,
+    pub estimated_cost: Option<EstimatedCost>,
     pub local_unit: &'static str,
     pub balances: Vec<Balance>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -315,11 +332,8 @@ impl Pool {
                 note(Outcome::local_skip(SkipReason::ProviderSkipped));
                 continue;
             }
-            let db_error = |phase: &str| {
-                PoolError::new(
-                    ErrorCode::DatabaseError,
-                    format!("cannot {phase} ledger for {}", acc.id),
-                )
+            let db_error = |phase: &'static str| {
+                PoolError::database(phase, format!("cannot {phase} ledger for {}", acc.id))
             };
             let Some(state) = state else {
                 note(Outcome::local_skip(SkipReason::LedgerUnavailable));
@@ -455,7 +469,7 @@ impl Pool {
         let cleared = self
             .ledger
             .forget_failure(&ids)
-            .map_err(|_| PoolError::new(ErrorCode::DatabaseError, "cannot clear quota failures"))?;
+            .map_err(|_| PoolError::database("forget", "cannot clear quota failures"))?;
         Ok(Recovery { cleared })
     }
 
@@ -489,12 +503,8 @@ impl Pool {
         a: &Account,
         http: &reqwest::Client,
     ) -> Result<&'static str, PoolError> {
-        let db_error = |_| {
-            PoolError::new(
-                ErrorCode::DatabaseError,
-                format!("cannot update balance for {}", a.id),
-            )
-        };
+        let db_error =
+            |_| PoolError::database("refresh", format!("cannot update balance for {}", a.id));
         let state = self
             .ledger
             .state(&a.id, &a.quota, Utc::now())
@@ -531,10 +541,7 @@ impl Pool {
             .into_iter()
             .map(|(a, state)| {
                 let mut s = state.ok_or_else(|| {
-                    PoolError::new(
-                        ErrorCode::DatabaseError,
-                        format!("cannot read ledger for {}", a.id),
-                    )
+                    PoolError::database("read", format!("cannot read ledger for {}", a.id))
                 })?;
                 if s.status == Status::Ok && !a.keys.is_empty() {
                     // Report an account as blocked only if every known key is blocked.
@@ -563,6 +570,13 @@ impl Pool {
                     uncertain: s.uncertain,
                     balances: s.balances,
                     refresh: None,
+                    estimated_cost: (a.provider == ProviderId::Firecrawl).then_some(
+                        EstimatedCost {
+                            amount: s.used,
+                            unit: "credits",
+                            source: "local_estimate",
+                        },
+                    ),
                     local_unit: if a.provider == ProviderId::Firecrawl {
                         "credits"
                     } else {
