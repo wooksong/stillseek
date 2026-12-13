@@ -1,6 +1,6 @@
 //! Brave: GET /res/v1/web/search, `X-Subscription-Token`.
 //! Quirks: a bad key is 422, monthly run-out is 429 QUOTA_LIMITED, and there is
-//! no Retry-After (send() falls back to the first X-RateLimit-Reset value).
+//! reset delays follow the per-second, monthly order of the limit headers.
 
 use super::*;
 use crate::signal::{Signal, by_status};
@@ -23,6 +23,24 @@ fn monthly_remaining(h: &HeaderMap) -> Option<u64> {
     (second("x-ratelimit-limit")? > 0)
         .then(|| second("x-ratelimit-remaining"))
         .flatten()
+}
+
+pub(super) fn reset_delay(headers: &HeaderMap, body: &str) -> Option<u64> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let index = match value.pointer("/error/code")?.as_str()? {
+        "RATE_LIMITED" => 0,
+        "QUOTA_LIMITED" if monthly_remaining(headers) == Some(0) => 1,
+        _ => return None,
+    };
+    headers
+        .get("x-ratelimit-reset")?
+        .to_str()
+        .ok()?
+        .split(',')
+        .nth(index)?
+        .trim()
+        .parse()
+        .ok()
 }
 
 pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr> {
@@ -65,7 +83,9 @@ pub fn classify(e: &CallErr) -> Signal {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     match s(&v, &["error", "code"]).as_str() {
         "SUBSCRIPTION_TOKEN_INVALID" | "SUBSCRIPTION_NOT_FOUND" => Signal::AuthFailed,
-        "QUOTA_LIMITED" | "CREDIT_EXHAUSTED" | "USAGE_LIMIT_EXCEEDED" => Signal::Exhausted,
+        "QUOTA_LIMITED" | "CREDIT_EXHAUSTED" | "USAGE_LIMIT_EXCEEDED" => {
+            retry_after.map_or(Signal::Exhausted, Signal::ExhaustedFor)
+        }
         _ => by_status(*status, *retry_after),
     }
 }

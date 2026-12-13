@@ -311,18 +311,19 @@ impl Ledger {
             Settlement::Success(Some(n)) => {
                 save_balances(&tx, id, serial, &[Balance::response(id, n, now)])?;
             }
-            Settlement::Failed(Signal::RateLimited(wait), note) => {
-                let secs = wait.unwrap_or(60);
-                let until = now
-                    .timestamp()
-                    .saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
-                    .min(DateTime::<Utc>::MAX_UTC.timestamp());
+            Settlement::Failed(Signal::RateLimited(wait) | Signal::Limited(wait), note) => {
+                let until = deadline(now.timestamp(), wait.unwrap_or(60));
                 tx.execute("UPDATE account SET status='cooldown', until=?2,note=?3 WHERE id=?1 AND (status!='cooldown' OR until<?2)",params![id,until,note])?;
             }
             _ => {}
         }
         Ok(tx.commit()?)
     }
+}
+
+fn deadline(now: i64, secs: u64) -> i64 {
+    now.saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
+        .min(DateTime::<Utc>::MAX_UTC.timestamp())
 }
 
 fn save_balances(db: &Connection, id: &str, serial: i64, balances: &[Balance]) -> Result<()> {

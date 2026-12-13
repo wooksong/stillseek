@@ -396,10 +396,46 @@ async fn ambiguous_denials_and_foreign_reset_units_do_not_disable_accounts() {
         assert_eq!(
             ProviderId::Tavily.classify(&err),
             if status == 403 {
-                Signal::Transient
+                Signal::AccessDenied
             } else {
                 Signal::RateLimited(None)
             }
+        );
+    }
+}
+
+#[tokio::test]
+async fn brave_uses_the_monthly_window_only_for_a_confirmed_monthly_limit() {
+    for (limit, expected) in [
+        ("1, 1000", Signal::ExhaustedFor(6000)),
+        ("1, 0", Signal::Exhausted),
+    ] {
+        let m = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("x-ratelimit-limit", limit)
+                    .insert_header("x-ratelimit-remaining", "0, 0")
+                    .insert_header("x-ratelimit-reset", "1, 6000")
+                    .set_body_json(json!({"error":{"code":"QUOTA_LIMITED"}})),
+            )
+            .mount(&m)
+            .await;
+        let err = run(ProviderId::Brave, &m, "dummy").await.err().unwrap();
+        assert_eq!(ProviderId::Brave.classify(&err), expected);
+    }
+}
+
+#[test]
+fn ambiguous_429_reports_the_limit_without_claiming_to_know_its_cause() {
+    for p in [ProviderId::Linkup, ProviderId::Kagi] {
+        assert_eq!(
+            p.classify(&crate::signal::CallErr::Http {
+                status: 429,
+                retry_after: Some(10),
+                body: String::new()
+            }),
+            Signal::Limited(Some(10))
         );
     }
 }

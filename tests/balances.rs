@@ -147,3 +147,31 @@ async fn failed_lookup_and_stale_zero_do_not_block_search_or_change_usage() {
     assert_eq!(status[0]["remaining"], 8);
     client.close().await;
 }
+
+#[tokio::test]
+async fn a_valid_team_period_is_a_retry_hint_only_after_an_actual_rejection() {
+    let server = MockServer::start().await;
+    let f = Fixture::new(&config(&server, "firecrawl"));
+    let end = (chrono::Utc::now() + chrono::Duration::days(3))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    Mock::given(path("/v2/team/credit-usage"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data":{"remainingCredits":0,"billingPeriodEnd":end}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/v2/search"))
+        .respond_with(ResponseTemplate::new(402))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        f.cli(&["status", "--refresh"], true).await[0]["status"],
+        "ok"
+    );
+    let rejection = f.cli(&["search", "wal"], false).await;
+    assert_eq!(rejection["attempts"][0]["outcome"], "failed");
+    assert_eq!(f.cli(&["status"], true).await[0]["until"], end);
+}

@@ -381,9 +381,12 @@ impl Pool {
                         note(failure);
                         let step = match sig {
                             Signal::AuthFailed | Signal::KeyExhausted => Step::NextKey,
-                            Signal::Exhausted | Signal::TopUpRequired | Signal::RateLimited(_) => {
-                                Step::Next
-                            }
+                            Signal::Exhausted
+                            | Signal::ExhaustedFor(_)
+                            | Signal::TopUpRequired
+                            | Signal::RateLimited(_)
+                            | Signal::Limited(_)
+                            | Signal::AccessDenied => Step::Next,
                             Signal::Transient => Step::SkipProvider,
                             Signal::ClientError => Step::Stop,
                         };

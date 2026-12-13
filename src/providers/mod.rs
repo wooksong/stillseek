@@ -136,6 +136,15 @@ impl ProviderId {
     }
 
     pub fn classify(self, e: &CallErr) -> Signal {
+        if matches!(self, Self::Linkup | Self::Kagi)
+            && let CallErr::Http {
+                status: 429,
+                retry_after,
+                ..
+            } = e
+        {
+            return Signal::Limited(*retry_after);
+        }
         match self {
             // Exa 402 can be a key budget rather than the team's balance.
             Self::Exa if matches!(e, CallErr::Http { status: 402, .. }) => Signal::KeyExhausted,
@@ -242,24 +251,12 @@ async fn send_with_reset(rb: reqwest::RequestBuilder, brave: bool) -> Result<Res
     let retry_after = headers
         .get(RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| retry_seconds(v.trim()))
-        .or_else(|| {
-            if !brave {
-                return None;
-            }
-            headers
-                .get("x-ratelimit-reset")?
-                .to_str()
-                .ok()?
-                .split(',')
-                .next()?
-                .trim()
-                .parse()
-                .ok()
-        });
+        .and_then(|v| retry_seconds(v.trim()));
     let body = r.text().await.map_err(transport_error)?;
     if !(200..300).contains(&status) {
         let body: String = body.chars().take(2000).collect();
+        let retry_after =
+            retry_after.or_else(|| brave.then(|| brave::reset_delay(&headers, &body)).flatten());
         return Err(CallErr::Http {
             status,
             retry_after,

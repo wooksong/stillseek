@@ -66,6 +66,8 @@ pub enum SkipReason {
 pub enum Failure {
     QuotaExhausted,
     RateLimited,
+    LimitUnknown,
+    AccessDenied,
     KeyRejected,
     RequestRejected,
     ProviderError,
@@ -129,9 +131,12 @@ impl Outcome {
             CallErr::Unsupported => (Source::Local, None),
         };
         let reason = match signal {
-            Signal::Exhausted | Signal::KeyExhausted | Signal::TopUpRequired => {
-                Failure::QuotaExhausted
-            }
+            Signal::AccessDenied => Failure::AccessDenied,
+            Signal::Limited(_) => Failure::LimitUnknown,
+            Signal::Exhausted
+            | Signal::ExhaustedFor(_)
+            | Signal::KeyExhausted
+            | Signal::TopUpRequired => Failure::QuotaExhausted,
             Signal::RateLimited(_) => Failure::RateLimited,
             Signal::AuthFailed => Failure::KeyRejected,
             Signal::ClientError => Failure::RequestRejected,
@@ -210,6 +215,8 @@ impl fmt::Display for Outcome {
                 let message = match reason {
                     Failure::QuotaExhausted => "quota exhausted",
                     Failure::RateLimited => "rate limited",
+                    Failure::LimitUnknown => "limit reached (cause unknown)",
+                    Failure::AccessDenied => "access denied",
                     Failure::KeyRejected => "key rejected",
                     Failure::RequestRejected => "request rejected",
                     Failure::ProviderError => "provider error",

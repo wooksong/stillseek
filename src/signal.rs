@@ -4,6 +4,12 @@
 pub enum Signal {
     /// Quota or credits are gone: hold the account until it refills.
     Exhausted,
+    /// The quota window has an explicit reset delay.
+    ExhaustedFor(u64),
+    /// Access was denied, not necessarily because a key was revoked.
+    AccessDenied,
+    /// Ambiguous capacity or balance limit. Rest briefly without inferring either.
+    Limited(Option<u64>),
     /// The provider may be limiting this key rather than the entire account.
     KeyExhausted,
     /// The provider explicitly forbids retrying before a top-up.
@@ -53,7 +59,7 @@ pub fn by_status(status: u16, retry_after: Option<u64>) -> Signal {
     match status {
         401 => Signal::AuthFailed,
         // A missing feature, disabled response format or proxy can also return 403.
-        403 => Signal::Transient,
+        403 => Signal::AccessDenied,
         402 => Signal::Exhausted,
         429 => Signal::RateLimited(retry_after),
         408 | 500..=599 => Signal::Transient,

@@ -88,7 +88,7 @@ pub(super) fn record(
     let disabled = signal == Signal::AuthFailed;
     let scope = match signal {
         Signal::AuthFailed | Signal::KeyExhausted => key.as_slice(),
-        Signal::Exhausted | Signal::TopUpRequired => &[][..],
+        Signal::Exhausted | Signal::ExhaustedFor(_) | Signal::TopUpRequired => &[][..],
         _ => return Ok(()),
     };
     if !disabled
@@ -110,6 +110,20 @@ pub(super) fn record(
         .unwrap_or(0);
     let until = match signal {
         Signal::AuthFailed | Signal::TopUpRequired => None,
+        Signal::ExhaustedFor(seconds) => Some(deadline(now, seconds)),
+        Signal::Exhausted if id.starts_with("firecrawl:") => {
+            // Only a future team billing boundary is relevant to this rejection.
+            let data: String =
+                db.query_row("SELECT balances FROM meter WHERE id=?1", [id], |r| r.get(0))?;
+            let end = serde_json::from_str::<Vec<Balance>>(&data)?
+                .into_iter()
+                .find(|b| b.scope == "team" && b.unit == "credits")
+                .and_then(|b| b.reset_at)
+                .and_then(|t| DateTime::parse_from_rfc3339(&t).ok())
+                .map(|t| t.timestamp())
+                .filter(|t| *t > now);
+            Some(end.unwrap_or(now + DELAYS[(failures as usize).min(DELAYS.len() - 1)]))
+        }
         _ => Some(now + DELAYS[(failures as usize).min(DELAYS.len() - 1)]),
     };
     db.execute(
