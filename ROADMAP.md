@@ -44,16 +44,17 @@ account status. Given the same input, ledger state and provider responses,
 they should agree on the outcome. CLI flags, exit codes and MCP message
 formats can differ.
 
-- [ ] Share input validation, defaults and length limits between `src/main.rs` and `src/mcp.rs`. Both entry points should accept the same `fetch` lengths.
+- [x] Use [shared arguments](src/input.rs) and the same validation, defaults and limits for search and extraction.
 - [x] Distinguish failed calls, skipped accounts, empty responses and successful calls for both `search` and `fetch`. The CLI offers a summary, `--verbose`, `--quiet` and `--json`. MCP exposes the same trace in `structuredContent.attempts`.
-- [ ] Document JSON examples and compatibility rules for `search`, `fetch` and `status`. Include the provider, account, result and attempts on success. Return stable error codes, messages and attempts on failure. Distinguish configuration and database errors. Send logs only to stderr.
-- [ ] Keep the MCP tools `web_search`, `web_fetch` and `pool_status`. Test tool discovery and invocation over stdio without requiring a specific client.
-- [ ] Show how to set `tier` for Tavily → Keenable → Brave without changing the defaults. Keep `status` local by default: no provider or keyring calls.
+- [x] Document [JSON examples, error codes and compatibility rules](docs/interfaces.md) for `search`, `fetch` and `status`. Distinguish configuration and database errors. Keep logs on stderr.
+- [x] Keep the MCP tools `web_search`, `web_fetch` and `pool_status`. Test tool discovery and invocation over stdio without requiring a specific client.
+- [x] Show how to [set tiers for Tavily → Keenable → Brave](README.md#choosing-a-provider) without changing the defaults. Keep `status` local by default: no provider or keyring calls.
 
-**Acceptance test:** Use a temporary config, a fresh database and mock servers.
-Run each scenario through a CLI process and a stdio MCP test client, starting
-from equivalent state. Compare the results, error categories, ordered routing
-traces and final account state rather than the raw output.
+**Passed on Linux, 2026-12-13 UTC:** Run `cargo test --locked --test parity --test routing`
+to repeat the 13 integration tests. [Interface tests](tests/parity.rs) and
+[routing tests](tests/routing.rs) start CLI and stdio MCP processes with
+temporary configs, isolated ledgers and mock providers. They compare results,
+error categories, ordered routing traces and account state, not rendered text.
 
 1. When Tavily returns HTTP 432, Keenable receives the **same query**. If Keenable succeeds, Brave receives nothing.
 2. Restart StillSeek. It skips the exhausted Tavily account for the rest of the period. A rate-limited account becomes eligible again after its cooldown.
