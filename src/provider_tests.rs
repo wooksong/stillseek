@@ -439,3 +439,25 @@ fn ambiguous_429_reports_the_limit_without_claiming_to_know_its_cause() {
         );
     }
 }
+
+#[tokio::test]
+async fn oversized_success_is_not_a_result_and_errors_keep_their_status() {
+    for status in [200, 401] {
+        let m = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .set_body_string(" ".repeat(crate::body::MAX_BYTES + 1) + "{}"),
+            )
+            .mount(&m)
+            .await;
+        let err = run(ProviderId::Brave, &m, "dummy").await.err().unwrap();
+        match err {
+            crate::signal::CallErr::Decode(_) => assert_eq!(status, 200),
+            crate::signal::CallErr::Http {
+                status: 401, body, ..
+            } => assert_eq!(body.len(), 2000),
+            _ => panic!("unexpected classification"),
+        }
+    }
+}

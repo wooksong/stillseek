@@ -3,8 +3,6 @@
 use crate::providers::Page;
 use std::net::IpAddr;
 
-const MAX_BYTES: usize = 5 * 1024 * 1024;
-
 /// Only public http(s) addresses. Blocks localhost, private ranges and
 /// link-local, so a page can't make the agent read the local network.
 pub async fn check_url(raw: &str) -> Result<(), String> {
@@ -75,8 +73,10 @@ pub async fn fetch(http: &reqwest::Client, url: &str) -> Result<Page, String> {
             "{ctype} is not text; use a provider that extracts it"
         ));
     }
-    let bytes = res.bytes().await.map_err(|e| format!("network: {e}"))?;
-    let bytes = &bytes[..bytes.len().min(MAX_BYTES)];
+    let data = crate::body::read(res, None)
+        .await
+        .map_err(|_| "cannot read response within 5 MiB")?;
+    let bytes = &data[..];
     if ctype.contains("html") || ctype.is_empty() {
         let html = String::from_utf8_lossy(bytes);
         let title = title_of(&html);

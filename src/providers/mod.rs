@@ -252,9 +252,13 @@ async fn send_with_reset(rb: reqwest::RequestBuilder, brave: bool) -> Result<Res
         .get(RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| retry_seconds(v.trim()));
-    let body = r.text().await.map_err(transport_error)?;
     if !(200..300).contains(&status) {
-        let body: String = body.chars().take(2000).collect();
+        // A truncated or missing error body must not hide the HTTP status.
+        let prefix = crate::body::read(r, Some(8000)).await.unwrap_or_default();
+        let body: String = String::from_utf8_lossy(&prefix)
+            .chars()
+            .take(2000)
+            .collect();
         let retry_after =
             retry_after.or_else(|| brave.then(|| brave::reset_delay(&headers, &body)).flatten());
         return Err(CallErr::Http {
@@ -263,7 +267,11 @@ async fn send_with_reset(rb: reqwest::RequestBuilder, brave: bool) -> Result<Res
             body,
         });
     }
-    let json = serde_json::from_str(&body).map_err(|e| CallErr::Decode(e.to_string()))?;
+    let body = crate::body::read(r, None).await.map_err(|e| match e {
+        crate::body::ReadError::TooLarge => CallErr::Decode("response too large".into()),
+        crate::body::ReadError::Network(e) => transport_error(e),
+    })?;
+    let json = serde_json::from_slice(&body).map_err(|e| CallErr::Decode(e.to_string()))?;
     Ok(Resp { json, headers })
 }
 
