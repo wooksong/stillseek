@@ -3,7 +3,7 @@
 use super::*;
 use serde_json::json;
 
-const BASE: &str = "https://api.firecrawl.dev";
+pub(super) const BASE: &str = "https://api.firecrawl.dev";
 
 pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr> {
     let res = send(

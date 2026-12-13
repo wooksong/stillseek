@@ -73,6 +73,9 @@ enum Cmd {
     },
     /// Show quota and state for every account.
     Status {
+        /// Query supported providers for a balance snapshot.
+        #[arg(long)]
+        refresh: bool,
         #[arg(long)]
         json: bool,
     },
@@ -139,7 +142,9 @@ async fn main() -> Result<()> {
             Cmd::Search { output, .. } | Cmd::Fetch { output, .. } => {
                 return exit_err(e, output.json);
             }
-            Cmd::Status { json } | Cmd::ForgetFailure { json, .. } => return exit_err(e, *json),
+            Cmd::Status { json, .. } | Cmd::ForgetFailure { json, .. } => {
+                return exit_err(e, *json);
+            }
             Cmd::Key { .. } => unreachable!("handled before opening the pool"),
         },
     };
@@ -213,8 +218,13 @@ async fn main() -> Result<()> {
             Ok(out) => println!("{out}"),
             Err(e) => return exit_err(e, json),
         },
-        Cmd::Status { json } => {
-            let rows = match pool.status() {
+        Cmd::Status { json, refresh } => {
+            let result = if refresh {
+                pool.refresh_status().await
+            } else {
+                pool.status()
+            };
+            let rows = match result {
                 Ok(rows) => rows,
                 Err(e) => return exit_err(e, json),
             };
@@ -231,6 +241,25 @@ async fn main() -> Result<()> {
                         "tier {}  {:<24} left {:>7}  {}{}",
                         r.tier, r.account, left, r.status, until
                     );
+                    println!(
+                        "  local estimate: {} {} ({} uncertain); {} requests",
+                        r.used, r.local_unit, r.uncertain, r.requests
+                    );
+                    if let Some(result) = r.refresh {
+                        println!("  lookup: {result}");
+                    }
+                    if r.balances.is_empty() {
+                        println!("  provider balance: unknown");
+                    }
+                    for b in r.balances {
+                        println!(
+                            "  {}: {} {} ({} at {})",
+                            b.scope, b.remaining, b.unit, b.source, b.observed_at
+                        );
+                        if let Some(reset) = b.reset_at {
+                            println!("    period ends: {reset}");
+                        }
+                    }
                 }
             }
         }

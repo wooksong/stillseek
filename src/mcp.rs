@@ -17,6 +17,13 @@ struct ForgetFailure {
     target: String,
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct StatusArgs {
+    /// Explicitly request a provider lookup. Omit for local status.
+    #[serde(default)]
+    refresh: bool,
+}
+
 #[derive(Clone)]
 pub struct Server {
     pool: Arc<Pool>,
@@ -127,8 +134,16 @@ impl Server {
         description = "Show every configured search account: tier, quota used and left, \
         and whether it is exhausted, cooling down or disabled."
     )]
-    async fn pool_status(&self) -> Result<CallToolResult, McpError> {
-        let rows = match self.pool.status() {
+    async fn pool_status(
+        &self,
+        Parameters(args): Parameters<StatusArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = if args.refresh {
+            self.pool.refresh_status().await
+        } else {
+            self.pool.status()
+        };
+        let rows = match result {
             Ok(rows) => rows,
             Err(e) => return Ok(pool_error(e)),
         };

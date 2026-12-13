@@ -247,6 +247,26 @@ impl Ledger {
         Ok((ticket, st))
     }
 
+    /// Allocate an observation order on the same clock as searches. No units
+    /// are reserved and no provider call happens while the database is locked.
+    pub fn begin_lookup(&self, id: &str) -> Result<i64> {
+        let mut db = self.conn.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO pending(id,period,cost) VALUES (?1,'lookup',0)",
+            [id],
+        )?;
+        let serial = tx.last_insert_rowid();
+        tx.execute("DELETE FROM pending WHERE serial=?1", [serial])?;
+        tx.commit()?;
+        Ok(serial)
+    }
+
+    pub fn record_lookup(&self, id: &str, serial: i64, balances: &[Balance]) -> Result<()> {
+        let db = self.conn.lock().unwrap();
+        save_balances(&db, id, serial, balances)
+    }
+
     /// An expired reservation cannot refund a new period. A transaction failure
     /// leaves the original hold in place rather than silently permitting overspend.
     pub fn settle(
@@ -289,11 +309,7 @@ impl Ledger {
         retry::record(&tx, &ticket, now.timestamp(), &outcome)?;
         match outcome {
             Settlement::Success(Some(n)) => {
-                let data = serde_json::to_string(&[Balance::response(id, n, now)])?;
-                tx.execute(
-                    "UPDATE meter SET balances=?2,observed=?3 WHERE id=?1 AND observed<?3",
-                    params![id, data, serial],
-                )?;
+                save_balances(&tx, id, serial, &[Balance::response(id, n, now)])?;
             }
             Settlement::Failed(Signal::RateLimited(wait), note) => {
                 let secs = wait.unwrap_or(60);
@@ -307,6 +323,14 @@ impl Ledger {
         }
         Ok(tx.commit()?)
     }
+}
+
+fn save_balances(db: &Connection, id: &str, serial: i64, balances: &[Balance]) -> Result<()> {
+    db.execute(
+        "UPDATE meter SET balances=?2,observed=?3 WHERE id=?1 AND observed<?3",
+        params![id, serde_json::to_string(balances)?, serial],
+    )?;
+    Ok(())
 }
 
 fn set_status(

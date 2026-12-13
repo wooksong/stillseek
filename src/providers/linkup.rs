@@ -5,7 +5,7 @@
 use super::*;
 use serde_json::json;
 
-const BASE: &str = "https://api.linkup.so";
+pub(super) const BASE: &str = "https://api.linkup.so";
 
 pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr> {
     let sent = send(

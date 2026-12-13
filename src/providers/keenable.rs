@@ -5,7 +5,7 @@ use super::*;
 use crate::signal::{Signal, by_status};
 use serde_json::json;
 
-const BASE: &str = "https://api.keenable.ai";
+pub(super) const BASE: &str = "https://api.keenable.ai";
 
 fn remaining(v: &Value) -> Option<u64> {
     v.get("usage")?

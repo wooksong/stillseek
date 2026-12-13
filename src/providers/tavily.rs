@@ -5,7 +5,7 @@ use super::*;
 use crate::signal::{Signal, by_status};
 use serde_json::json;
 
-const BASE: &str = "https://api.tavily.com";
+pub(super) const BASE: &str = "https://api.tavily.com";
 
 pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr> {
     let res = send(

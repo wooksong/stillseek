@@ -4,6 +4,7 @@ use crate::config::Account;
 use crate::fetch_plain;
 use crate::input::{FetchArgs, SearchArgs};
 use crate::ledger::{Balance, Ledger, Settlement, State, Status, fingerprint};
+use crate::providers::balance;
 use crate::providers::{Ctx, Hit, Page, ProviderId, SearchReq};
 use crate::signal::{CallErr, Signal};
 use crate::trace::{Attempt, Outcome, SkipReason};
@@ -87,6 +88,8 @@ pub struct AccountStatus {
     pub uncertain: u64,
     pub local_unit: &'static str,
     pub balances: Vec<Balance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<&'static str>,
     pub remaining: Option<u64>,
     pub status: String,
     pub until: Option<String>,
@@ -453,6 +456,75 @@ impl Pool {
         Ok(Recovery { cleared })
     }
 
+    pub async fn refresh_status(&self) -> Result<Vec<AccountStatus>, PoolError> {
+        // Never forward billing credentials or URL keys on a redirect.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| {
+                PoolError::new(ErrorCode::ConfigError, "cannot initialize lookup client")
+            })?;
+        let mut refreshed = std::collections::HashMap::new();
+        for a in &self.accounts {
+            let outcome = if balance::supported(a.provider) {
+                self.refresh_account(a, &http).await?
+            } else {
+                "unsupported"
+            };
+            refreshed.insert(&a.id, outcome);
+        }
+        let mut rows = self.status()?;
+        for row in &mut rows {
+            row.refresh = refreshed.get(&row.account).copied();
+        }
+        Ok(rows)
+    }
+
+    async fn refresh_account(
+        &self,
+        a: &Account,
+        http: &reqwest::Client,
+    ) -> Result<&'static str, PoolError> {
+        let db_error = |_| {
+            PoolError::new(
+                ErrorCode::DatabaseError,
+                format!("cannot update balance for {}", a.id),
+            )
+        };
+        let state = self
+            .ledger
+            .state(&a.id, &a.quota, Utc::now())
+            .map_err(db_error)?;
+        if matches!(state.status, Status::Cooldown | Status::Disabled) {
+            return Ok("skipped");
+        }
+        for secret in &a.keys {
+            let Ok(key) = secret.get().await else {
+                continue;
+            };
+            let mut keyed = state.clone();
+            keyed.apply_key(&fingerprint(&a.id, &key));
+            if keyed.status == Status::Disabled {
+                continue;
+            }
+            let serial = self.ledger.begin_lookup(&a.id).map_err(db_error)?;
+            let ctx = Ctx {
+                http,
+                key: &key,
+                base_url: a.base_url.as_deref(),
+            };
+            let Some(balances) = balance::lookup(a.provider, &ctx).await else {
+                return Ok("failed");
+            };
+            self.ledger
+                .record_lookup(&a.id, serial, &balances)
+                .map_err(db_error)?;
+            return Ok("updated");
+        }
+        Ok("skipped")
+    }
+
     pub fn status(&self) -> Result<Vec<AccountStatus>, PoolError> {
         self.order(|_| true)
             .into_iter()
@@ -489,6 +561,7 @@ impl Pool {
                     requests: s.requests,
                     uncertain: s.uncertain,
                     balances: s.balances,
+                    refresh: None,
                     local_unit: if a.provider == ProviderId::Firecrawl {
                         "credits"
                     } else {

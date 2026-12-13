@@ -4,7 +4,7 @@
 use super::*;
 use crate::signal::{Signal, by_status};
 
-const BASE: &str = "https://serpapi.com";
+pub(super) const BASE: &str = "https://serpapi.com";
 
 pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr> {
     let res = send(c.http.get(format!("{}/search", c.base(BASE))).query(&[

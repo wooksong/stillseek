@@ -6,6 +6,7 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 use serde::Serialize;
 use serde_json::Value;
 
+pub mod balance;
 mod brave;
 mod exa;
 mod firecrawl;
