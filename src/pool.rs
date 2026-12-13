@@ -246,9 +246,9 @@ impl Pool {
     pub async fn fetch(&self, args: &FetchArgs) -> Result<FetchOut, PoolError> {
         let url = args.url.as_str();
         let max_chars = args.max_chars.unwrap_or(40_000).clamp(500, 200_000);
-        if let Err(e) = fetch_plain::check_url(url).await {
-            return Err(PoolError::new(ErrorCode::InvalidInput, e));
-        }
+        let target = fetch_plain::check_url(url)
+            .await
+            .map_err(|e| PoolError::new(ErrorCode::InvalidInput, e))?;
         let mut found = None;
         let attempts = self
             .run(
@@ -281,7 +281,7 @@ impl Pool {
         };
         let (provider, account, mut page) = match found {
             Some(f) => f,
-            None => match fetch_plain::fetch(&self.http, url).await {
+            None => match fetch_plain::fetch(target).await {
                 Ok(p) => {
                     attempts.push(Attempt::plain_http(true));
                     ("plain-http".to_string(), "plain-http".to_string(), p)

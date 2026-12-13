@@ -5,7 +5,7 @@ use support::Fixture;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const PAGE: &str = "https://192.0.2.1/";
+const PAGE: &str = "https://93.184.216.34/";
 
 fn tavily(server: &MockServer) -> String {
     format!(

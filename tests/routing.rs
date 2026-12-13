@@ -244,7 +244,7 @@ async fn invalid_queries_never_fall_through_to_another_provider() {
 
 #[tokio::test]
 async fn extraction_keeps_the_url_and_reports_only_the_providers_called() {
-    const PAGE: &str = "https://192.0.2.1/wal";
+    const PAGE: &str = "https://93.184.216.34/wal";
     let server = MockServer::start().await;
     Mock::given(path("/extract"))
         .and(body_partial_json(json!({"urls":[PAGE]})))

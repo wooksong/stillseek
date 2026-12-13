@@ -227,7 +227,7 @@ async fn one_firecrawl_credit_skips_search_but_still_allows_fetch() {
         .await;
     let out = p
         .fetch(&FetchArgs {
-            url: "https://192.0.2.1/".into(),
+            url: "https://93.184.216.34/".into(),
             max_chars: None,
         })
         .await
