@@ -312,8 +312,15 @@ impl Ledger {
                 save_balances(&tx, id, serial, &[Balance::response(id, n, now)])?;
             }
             Settlement::Failed(Signal::RateLimited(wait) | Signal::Limited(wait), note) => {
-                let until = deadline(now.timestamp(), wait.unwrap_or(60));
-                tx.execute("UPDATE account SET status='cooldown', until=?2,note=?3 WHERE id=?1 AND (status!='cooldown' OR until<?2)",params![id,until,note])?;
+                // Deadlines use whole seconds. Rounding down can turn a one
+                // second Retry-After into an almost immediate retry.
+                let base = now.timestamp() + i64::from(now.timestamp_subsec_nanos() != 0);
+                let until = deadline(base, wait.unwrap_or(60));
+                tx.execute(
+                    "UPDATE account SET status='cooldown', until=?2,note=?3
+                     WHERE id=?1 AND (status!='cooldown' OR until<?2)",
+                    params![id, until, note],
+                )?;
             }
             _ => {}
         }
@@ -561,6 +568,25 @@ mod tests {
         .unwrap();
         let s = l.state("t:a", &MONTHLY, jan).unwrap();
         assert_eq!((s.used, s.requests, s.uncertain), (1, 1, 1));
+    }
+
+    #[test]
+    fn retry_after_is_a_minimum_even_near_the_second_boundary() {
+        let l = Ledger::in_memory().unwrap();
+        let now = at(2026, 12, 11) + chrono::Duration::milliseconds(990);
+        let t = book(&l, 1, now);
+        l.settle(
+            t,
+            &MONTHLY,
+            now,
+            Settlement::Failed(Signal::RateLimited(Some(1)), "429".into()),
+        )
+        .unwrap();
+        let later = now + chrono::Duration::milliseconds(100);
+        assert_eq!(
+            l.state("t:a", &MONTHLY, later).unwrap().status,
+            Status::Cooldown
+        );
     }
 
     #[test]
