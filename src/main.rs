@@ -15,7 +15,7 @@ mod trace;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use input::SearchArgs;
+use input::{FetchArgs, SearchArgs};
 use pool::Pool;
 use std::path::PathBuf;
 
@@ -59,9 +59,8 @@ enum Cmd {
     },
     /// Fetch one page and print its text.
     Fetch {
-        url: String,
-        #[arg(long, default_value_t = 40_000)]
-        max_chars: usize,
+        #[command(flatten)]
+        args: FetchArgs,
         #[command(flatten)]
         output: Output,
     },
@@ -147,15 +146,14 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Fetch {
-            url,
-            max_chars,
+            args,
             output:
                 Output {
                     json,
                     verbose,
                     quiet,
                 },
-        } => match pool.fetch(&url, max_chars).await {
+        } => match pool.fetch(&args).await {
             Ok(out) if json => println!("{}", serde_json::to_string_pretty(&out)?),
             Ok(out) => {
                 if !quiet {

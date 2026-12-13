@@ -224,3 +224,43 @@ async fn search_limits_and_filters_match() {
         .collect();
     assert_eq!(limits, [5, 5, 1, 1, 1, 1, 10, 10, 10, 10, 10, 10]);
 }
+
+#[tokio::test]
+async fn fetch_limits_count_characters_in_both_transports() {
+    let server = MockServer::start().await;
+    Mock::given(path("/extract"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results":[{"raw_content":"한".repeat(200_001)}]
+        })))
+        .expect(10)
+        .mount(&server)
+        .await;
+    let cli = Fixture::new(&tavily(&server));
+    let mcp = Fixture::new(&tavily(&server));
+    let mut client = mcp.mcp().await;
+    for (input, expected) in [
+        (None, 40_000),
+        (Some("499"), 500),
+        (Some("500"), 500),
+        (Some("200000"), 200_000),
+        (Some("200001"), 200_000),
+    ] {
+        let mut args = vec!["fetch", PAGE];
+        let mut params = json!({"url":PAGE});
+        if let Some(n) = input {
+            args.extend(["--max-chars", n]);
+            params["max_chars"] = json!(n.parse::<usize>().unwrap());
+        }
+        let fetch = cli.cli(&args, true).await;
+        let body = fetch["page"]["content"].as_str().unwrap();
+        let (prefix, marker) = body.split_once("\n\n").unwrap();
+        assert_eq!(prefix.chars().count(), expected);
+        assert_eq!(marker, format!("[truncated at {expected} characters]"));
+        let result = client.call("web_fetch", params, true).await;
+        assert!(
+            result["structuredContent"] == fetch,
+            "different page for {input:?}"
+        );
+    }
+    client.close().await;
+}

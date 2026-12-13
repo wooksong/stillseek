@@ -1,7 +1,7 @@
 //! Failover tests against mock provider servers (wiremock).
 
 use crate::config::parse;
-use crate::input::SearchArgs;
+use crate::input::{FetchArgs, SearchArgs};
 use crate::ledger::{Ledger, Status};
 use crate::pool::Pool;
 use chrono::Utc;
@@ -229,7 +229,13 @@ async fn one_firecrawl_credit_skips_search_but_still_allows_fetch() {
         .expect(1)
         .mount(&server)
         .await;
-    let out = p.fetch("https://192.0.2.1/", 100).await.unwrap();
+    let out = p
+        .fetch(&FetchArgs {
+            url: "https://192.0.2.1/".into(),
+            max_chars: None,
+        })
+        .await
+        .unwrap();
     assert_eq!(out.provider, "firecrawl");
     assert_eq!(out.page.content, "single page");
     assert_eq!(p.status()[0].remaining, Some(0));

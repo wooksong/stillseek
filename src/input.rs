@@ -17,3 +17,12 @@ pub struct SearchArgs {
     #[arg(long)]
     pub provider: Option<String>,
 }
+
+#[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
+pub struct FetchArgs {
+    /// Public HTTP(S) URL to read.
+    pub url: String,
+    /// Page text length in characters, clamped to 500–200000. Default 40000.
+    #[arg(long)]
+    pub max_chars: Option<usize>,
+}

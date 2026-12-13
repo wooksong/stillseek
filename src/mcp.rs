@@ -1,29 +1,20 @@
 //! The MCP face: three tools over stdio.
 
-use crate::input::SearchArgs;
+use crate::input::{FetchArgs, SearchArgs};
 use crate::pool::{Pool, PoolError};
 use crate::trace::route;
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::*,
-    schemars, tool, tool_handler, tool_router,
+    tool, tool_handler, tool_router,
 };
-use serde::Deserialize;
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Server {
     pool: Arc<Pool>,
     tool_router: ToolRouter<Self>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct WebFetch {
-    /// Public http(s) URL to read.
-    pub url: String,
-    /// Cut the page text at this many characters. Default 40000.
-    pub max_chars: Option<usize>,
 }
 
 fn success(text: String, data: serde_json::Value) -> CallToolResult {
@@ -89,10 +80,9 @@ impl Server {
     )]
     async fn web_fetch(
         &self,
-        Parameters(a): Parameters<WebFetch>,
+        Parameters(args): Parameters<FetchArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let max = a.max_chars.unwrap_or(40_000).clamp(500, 200_000);
-        Ok(match self.pool.fetch(&a.url, max).await {
+        Ok(match self.pool.fetch(&args).await {
             Ok(out) => {
                 let title = out.page.title.as_deref().unwrap_or_default();
                 let summary = route(&out.attempts, false);

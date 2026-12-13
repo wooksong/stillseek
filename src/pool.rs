@@ -2,7 +2,7 @@
 
 use crate::config::Account;
 use crate::fetch_plain;
-use crate::input::SearchArgs;
+use crate::input::{FetchArgs, SearchArgs};
 use crate::ledger::{Ledger, State, Status};
 use crate::providers::{Ctx, Hit, Page, ProviderId, SearchReq};
 use crate::signal::{CallErr, Signal};
@@ -202,7 +202,9 @@ impl Pool {
         }
     }
 
-    pub async fn fetch(&self, url: &str, max_chars: usize) -> Result<FetchOut, PoolError> {
+    pub async fn fetch(&self, args: &FetchArgs) -> Result<FetchOut, PoolError> {
+        let url = args.url.as_str();
+        let max_chars = args.max_chars.unwrap_or(40_000).clamp(500, 200_000);
         if let Err(e) = fetch_plain::check_url(url).await {
             return Err(PoolError::new(ErrorCode::InvalidInput, e));
         }
