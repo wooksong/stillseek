@@ -149,7 +149,7 @@ Providers with partial results or no recorded run are experimental.
 | Provider | Date (UTC) | Result | Outstanding check |
 |---|---|---|---|
 | Firecrawl | 2026-12-12 | Verified | None for the tested search and Markdown extraction. |
-| Tavily | 2026-12-12 | Partial | Confirm extracted text and reconcile usage. |
+| Tavily | 2026-12-13 | Partial | Search and extraction passed. Reconcile plan credit changes. |
 | Keenable | 2026-12-12 | Partial | Check the returned URL and reconcile extraction credits after the parser fix. |
 | Exa | 2026-12-12 | Partial | Compare reported costs with the team balance. |
 
@@ -167,7 +167,19 @@ The CLI did not make the balance lookups.
 
 #### Tavily
 
-One Basic search and one extraction returned `provider = tavily` without
+**2026-12-13 UTC · `83babe0` · Partial.** Basic search returned three valid
+results. The extracted URL matched the SQLite article and the text contained
+`sqlite`, `wal` and `checkpoint`. Each operation took one Tavily attempt,
+without fallback. The isolated ledger counted 0 → 1 → 2 requests with no
+uncertain calls.
+
+All three `/usage` lookups succeeded: before search and eight seconds after
+each operation. The plan balance did not show the expected one-credit drop
+at both steps. The probe cannot distinguish reporting lag from a different
+charge. Check the dashboard before approving another run. No calls were
+made beyond the five approved requests.
+
+**2026-12-12 UTC · Partial.** One Basic search and one extraction returned `provider = tavily` without
 fallback. The first 8,000 characters contained `checkpoint` but did not match
 the exact phrase `write-ahead logging`. Local `used` went from 0 to 1 to 2.
 The `/usage` readings immediately after each call showed no change. Those
@@ -203,7 +215,7 @@ not dollars. We did not check the team balance after the calls.
 - [x] Keep [the real API test](tests/live.rs) ignored by default. Require explicit approval for one provider and a fixed call budget. Reproduce exhaustion and authentication errors only on mock servers.
 - [x] Rehearse with [mock providers](tests/live/mock.rs), a temporary config and a fresh ledger. Validate titles, URLs, snippets, page text, the chosen provider and a single successful attempt. Never count direct HTTP as extraction.
 - [x] Check local counters and provider observations before and after each operation. A delayed or contradictory balance is not a pass.
-- [ ] Run [the live procedure](docs/live-checks.md) for Tavily on the candidate revision.
+- [ ] Reconcile Tavily plan credits for the [live procedure](docs/live-checks.md). Search and extraction passed on `83babe0`.
 - [ ] Run it for Keenable and reconcile the returned URL and per-page credit change.
 - [ ] Run it for Firecrawl, or separately verify Exa with team balance evidence.
 
