@@ -139,6 +139,31 @@ stillseek search "wal autocheckpoint" --include sqlite.org --exclude forum.sqlit
 stillseek fetch https://www.sqlite.org/wal.html --max-chars 8000
 ```
 
+To try Tavily → Keenable → Brave, set a different tier on each account.
+Here's a complete example, not a block to append to the first one. The
+overrides apply only to these accounts. Without them, Keenable goes first.
+
+```toml
+[[account]]
+provider = "tavily"
+key_env = "TAVILY_API_KEY"
+tier = 1
+quota = { kind = "monthly", amount = 1000 }
+
+[[account]]
+provider = "keenable"
+key_env = "KEENABLE_API_KEY"
+tier = 2
+
+[[account]]
+provider = "brave"
+key_env = "BRAVE_API_KEY"
+tier = 3
+```
+
+If Tavily returns HTTP 432, Keenable gets the same query. Brave sees it
+only if Keenable can't answer and the failure allows another attempt.
+
 Domain filters include subdomains and run **after** the provider receives
 the query. If no results survive, StillSeek tries another provider. A single
 search can therefore send your query to several services.
