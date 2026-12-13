@@ -233,6 +233,7 @@ async fn one_firecrawl_credit_skips_search_but_still_allows_fetch() {
             &FetchArgs {
                 url: "https://93.184.216.34/".into(),
                 max_chars: None,
+                provider: None,
             },
             &op(),
         )

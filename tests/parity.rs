@@ -350,3 +350,36 @@ async fn untrusted_fields_cannot_close_mcp_text_wrappers() {
     }
     client.close().await;
 }
+
+#[tokio::test]
+async fn selected_extractor_fails_closed_without_another_provider_or_direct_http() {
+    let m = MockServer::start().await;
+    Mock::given(path("/extract"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(2)
+        .mount(&m)
+        .await;
+    let config = format!(
+        "{}\n[[account]]\nprovider='firecrawl'\nkey='dummy'\nbase_url='{}'",
+        tavily(&m),
+        m.uri()
+    );
+    let cli = Fixture::new(&config);
+    let mcp = Fixture::new(&config);
+    let mut client = mcp.mcp().await;
+    for (p, code, n) in [
+        ("tavily", "fetch_failed", 1),
+        ("exa", "no_account", 0),
+        ("brave", "invalid_input", 0),
+        ("other", "invalid_input", 0),
+    ] {
+        let args = json!({"url":PAGE,"provider":p});
+        let out = client.call("web_fetch", args, false).await;
+        let err = cli.cli(&["fetch", PAGE, "--provider", p], false).await;
+        assert_eq!(out["structuredContent"], err);
+        assert_eq!(err["code"], code);
+        assert_eq!(err["attempts"].as_array().unwrap().len(), n);
+    }
+    assert_eq!(m.received_requests().await.unwrap().len(), 2);
+    client.close().await;
+}

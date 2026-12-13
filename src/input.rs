@@ -25,4 +25,7 @@ pub struct FetchArgs {
     /// Page text length in characters, clamped to 500–200000. Default 40000.
     #[arg(long)]
     pub max_chars: Option<usize>,
+    /// Restrict extraction to this provider. Never fall back to direct HTTP.
+    #[arg(long)]
+    pub provider: Option<String>,
 }

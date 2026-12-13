@@ -258,6 +258,18 @@ impl Pool {
     }
 
     pub async fn fetch(&self, args: &FetchArgs, op: &Operation) -> Result<FetchOut, PoolError> {
+        let provider = args
+            .provider
+            .as_deref()
+            .map(str::parse::<ProviderId>)
+            .transpose()
+            .map_err(|_| PoolError::new(ErrorCode::InvalidInput, "unknown extraction provider"))?;
+        if provider.is_some_and(|p| !p.can_fetch()) {
+            return Err(PoolError::new(
+                ErrorCode::InvalidInput,
+                "provider does not support extraction",
+            ));
+        }
         let url = args.url.as_str();
         let max_chars = args.max_chars.unwrap_or(40_000).clamp(500, 200_000);
         let target = op
@@ -268,7 +280,7 @@ impl Pool {
         let attempts = self
             .run(
                 op,
-                |a| a.provider.can_fetch(),
+                |a| a.provider.can_fetch() && provider.is_none_or(|p| p == a.provider),
                 |_| 1, // One page, including Firecrawl's basic Markdown scrape.
                 |acc, key| async move {
                     let ctx = Ctx {
@@ -302,6 +314,19 @@ impl Pool {
         };
         let (provider, account, mut page) = match found {
             Some(f) => f,
+            None if provider.is_some() => {
+                if attempts.is_empty() {
+                    return Err(PoolError::new(
+                        ErrorCode::NoAccount,
+                        "no matching extraction account",
+                    ));
+                }
+                return Err(PoolError::new(
+                    ErrorCode::FetchFailed,
+                    "selected provider returned no page",
+                )
+                .with_attempts(attempts));
+            }
             None => match op.wait(fetch_plain::fetch(target)).await {
                 Err(stop) => {
                     let mut attempt = Attempt::plain_http(false);
