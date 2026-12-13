@@ -83,6 +83,9 @@ pub async fn check_url(raw: &str) -> Result<Target, String> {
 }
 
 pub async fn fetch(mut target: Target) -> Result<Page, String> {
+    // A downstream redirect can contain signed query parameters. Preserve
+    // the caller's URL, not a URL minted by the remote server.
+    let original = target.url.clone();
     for redirects in 0..=MAX_REDIRECTS {
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -102,7 +105,7 @@ pub async fn fetch(mut target: Target) -> Result<Page, String> {
             .await
             .map_err(|_| "direct HTTP request failed")?;
         if !matches!(res.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-            return page(res, target.url).await;
+            return page(res, original).await;
         }
         if redirects == MAX_REDIRECTS {
             break;
@@ -239,6 +242,39 @@ mod tests {
             "destination is not a public address"
         );
         assert!(trap.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pinned_direct_fetch_converts_html_and_refuses_oversized_text() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+        let server = MockServer::start().await;
+        let target = |path: &str| Target {
+            url: Url::parse(&format!(
+                "http://docs.invalid:{}{path}",
+                server.address().port()
+            ))
+            .unwrap(),
+            addresses: vec![*server.address()],
+        };
+        Mock::given(path("/page"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw("<title>Example</title><p>A small article.</p>", "text/html"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/large"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("a".repeat(crate::body::MAX_BYTES + 1)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let page = fetch(target("/page")).await.unwrap();
+        assert_eq!(page.title.as_deref(), Some("Example"));
+        assert!(page.content.contains("A small article."));
+        assert!(fetch(target("/large")).await.unwrap_err().contains("5 MiB"));
     }
 
     #[test]

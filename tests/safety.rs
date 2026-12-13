@@ -215,3 +215,24 @@ async fn cancelling_one_mcp_fetch_stops_fallback_without_closing_the_server() {
     mcp.close().await;
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn reject_private_urls_before_contacting_an_extractor_or_reserving_quota() {
+    let server = MockServer::start().await;
+    let f = slow_config(&server);
+    let mut client = f.mcp().await;
+    for url in [
+        "http://127.0.0.1/",
+        "http://[::ffff:10.0.0.1]/",
+        "https://user:pass@93.184.216.34/",
+    ] {
+        let out = client.call("web_fetch", json!({"url":url}), false).await;
+        assert_eq!(out["structuredContent"]["code"], "invalid_input");
+        assert_eq!(out["structuredContent"]["attempts"], json!([]));
+        assert!(!out.to_string().contains("user:pass"));
+    }
+    client.close().await;
+    let rows = f.cli(&["status"], true).await;
+    assert!(rows.as_array().unwrap().iter().all(|r| r["used"] == 0));
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
