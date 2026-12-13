@@ -176,10 +176,9 @@ search can therefore send your query to several services.
 | No matching results, a timeout, or a server error | Skip the rest of that provider's accounts for this request. |
 | The query itself was invalid | Stop and return the error. |
 
-For scripts, `search --json` returns `provider`, `account`, `results` and
-`attempts`. If the search fails, the command exits with 1 and writes `error`
-and `attempts` to stdout. Startup errors, such as an unreadable config file,
-go to stderr.
+For scripts, add `--json` to `search`, `fetch` or `status`. On failure after
+argument parsing, the command exits with 1 and writes `code`, `error` and
+`attempts` to stdout. See [JSON examples and error codes](docs/interfaces.md).
 
 ## Fetching a page
 
@@ -285,14 +284,14 @@ If you use `key_env`, the process that launches the server must have those
 variables. A GUI client may not inherit them from your shell.
 
 For `web_search` and `web_fetch`, the text response summarizes the first
-fallback. MCP clients can read the full `attempts` array in
-`structuredContent`, including when the pool runs out of options.
+fallback. Read `structuredContent` for the [same results and routing trace
+as CLI JSON](docs/interfaces.md), including attempts on failure.
 
 - `web_search` takes `query` and optionally `max_results` (1–10, default 5),
   `include_domains`, `exclude_domains` and `provider`.
-- `web_fetch` takes `url` and an optional `max_chars` (default 40,000).
+- `web_fetch` takes `url` and an optional `max_chars` (500–200,000, default 40,000).
   Treat the returned page as untrusted text, not instructions.
-- `pool_status` takes no arguments and returns the local account state.
+- `pool_status` takes no arguments. Read `structuredContent.accounts` for the local account state.
 
 ## Development
 
