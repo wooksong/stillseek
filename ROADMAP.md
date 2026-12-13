@@ -16,10 +16,10 @@ describe current behavior. Unchecked items below are planned work.
 | Milestone | Ready when |
 |---|---|
 | M0 · Build and CI | A clean checkout builds, passes tests and installs without credentials. |
-| M1 · Local Pi alpha | The CLI and MCP pass the same fallback scenarios against mock servers. |
+| M1 · CLI & MCP Parity | Equivalent requests follow the same input rules and produce the same results, errors and routing decisions. |
 | M2 · Quota handling | Fallback works without a balance lookup. Usage and confirmed limits survive restarts. |
 | M3 · Release candidate | Safety tests pass and three providers pass the required tests against real APIs. |
-| M4 · Public release | A clean install from crates.io works with the CLI, MCP and Pi. |
+| M4 · Public release | A clean install from crates.io works through both the CLI and the stdio MCP server. |
 
 ## M0 · Build and CI
 
@@ -37,23 +37,32 @@ into an isolated directory and ran the installed `stillseek --help`. Linux and
 Windows passed 39 tests each. macOS passed 40, including a quoting test for
 `security -i`.
 
-## M1 · CLI and MCP interfaces for Pi
+## M1 · CLI & MCP Parity
+
+The CLI and MCP server share one implementation of search, extraction and
+account status. Given the same input, ledger state and provider responses,
+they should agree on the outcome. CLI flags, exit codes and MCP message
+formats can differ.
 
 - [ ] Share input validation, defaults and length limits between `src/main.rs` and `src/mcp.rs`. Both entry points should accept the same `fetch` lengths.
 - [x] Distinguish failed calls, skipped accounts, empty responses and successful calls for both `search` and `fetch`. The CLI offers a summary, `--verbose`, `--quiet` and `--json`. MCP exposes the same trace in `structuredContent.attempts`.
 - [ ] Document JSON examples and compatibility rules for `search`, `fetch` and `status`. Include the provider, account, result and attempts on success. Return stable error codes, messages and attempts on failure. Distinguish configuration and database errors. Send logs only to stderr.
-- [ ] Keep the MCP tools `web_search`, `web_fetch` and `pool_status`. Use Pi's built-in MCP support in the main example. Avoid naming a directly registered tool `web_search` when `pi-deep-research` already registers that name.
+- [ ] Keep the MCP tools `web_search`, `web_fetch` and `pool_status`. Test tool discovery and invocation over stdio without requiring a specific client.
 - [ ] Show how to set `tier` for Tavily → Keenable → Brave without changing the defaults. Keep `status` local by default: no provider or keyring calls.
 
 **Acceptance test:** Use a temporary config, a fresh database and mock servers.
-Run each scenario through both a CLI process and an MCP client:
+Run each scenario through a CLI process and a stdio MCP test client, starting
+from equivalent state. Compare the results, error categories, ordered routing
+traces and final account state rather than the raw output.
 
 1. When Tavily returns HTTP 432, Keenable receives the **same query**. If Keenable succeeds, Brave receives nothing.
 2. Restart StillSeek. It skips the exhausted Tavily account for the rest of the period. A rate-limited account becomes eligible again after its cooldown.
 3. Empty results and 5xx responses skip the remaining accounts for that provider. An invalid query stops the search. If all candidates fail, the caller can tell why.
+4. Omit the result count and page length, then test values at and beyond their limits. Both interfaces apply the same defaults and bounds.
+5. After a CLI search exhausts an account, an MCP search using the same ledger skips it. Repeat in the opposite direction. Both status commands report the same account state without contacting a provider.
 
-Confirm that Pi lists the tools and can run a search. Work on the separate
-research agent can start once these tests pass.
+**Optional compatibility check:** Connect Pi or another MCP client and run a
+search. No particular client is required to complete M1 or publish StillSeek.
 
 ## M2 · Remember failures and track usage
 
@@ -196,10 +205,10 @@ check open. Mock results cannot substitute for a real API test.
 ## M4 · Packaging and publication
 
 - [ ] **Owner decision:** Choose a license and target operating systems. Document how `search-pool` users can migrate config paths, environment variables, keyring entries and the ledger. Verify that usage and exhaustion records survive migration.
-- [ ] Add a description, repository, README, license and tested minimum Rust version to `Cargo.toml`. Include the license file, changelog and instructions for installation, configuration, Pi integration and troubleshooting.
+- [ ] Add a description, repository, README, license and tested minimum Rust version to `Cargo.toml`. Include the license file, changelog and instructions for installation, configuration, MCP integration and troubleshooting.
 - [ ] Check repository and crates.io permissions and recheck the crate name just before publishing. From a clean release commit, inspect `cargo package --list --locked` for private config, databases, keys and logs. Pass `cargo publish --dry-run --locked` and test installation from the packaged contents.
 - [ ] **Only after explicit release approval**, tag the tested commit and publish to crates.io. Create a GitHub Release from the same tag with the supported features, known limitations and installation command.
-- [ ] In a clean install directory, run `cargo install stillseek --version '=0.1.0' --locked`. Retest the CLI, MCP and Pi. Document how to yank a broken release, publish a fix and notify users.
+- [ ] In a clean install directory, run `cargo install stillseek --version '=0.1.0' --locked`. Retest the CLI and stdio MCP server. Document how to yank a broken release, publish a fix and notify users.
 
 **Acceptance test:** Using only the README and no repository checkout, install
 StillSeek, run a search, extract a page and inspect the local quota estimate.
@@ -208,12 +217,12 @@ StillSeek, run a search, extract a page and inspect the local quota estimate.
 
 | Priority | Candidate | When to consider it |
 |---|---|---|
-| Optional | Per-research-run call budget | When Pi needs a cap across retries and fallback. Count each actual call, not skipped accounts. Stop only that run. Consider a monetary cap only when the maximum cost is known before a call. |
-| 1 | Batch search and extraction, concurrency limits, caching, Tavily Advanced | Pi traces show repeated requests, long waits or insufficient search depth. |
+| Optional | Per-run call budget | When a caller needs a cap across retries and fallback. Count each actual call, not skipped accounts. Stop only that run. Consider a monetary cap only when the maximum cost is known before a call. |
+| 1 | Batch search and extraction, concurrency limits, caching, Tavily Advanced | Usage traces show repeated requests, long waits or insufficient search depth. |
 | 2 | An `academic` scope for arXiv, OpenAlex, Semantic Scholar and Crossref | Evaluations show that general web search misses relevant papers. |
 | 3 | Public Rust library, prebuilt binaries, HTTP server | Users need embedding, installation without a compiler or remote access. |
 | Experiment | Parallel search, deduplication and rank fusion | A fixed query set shows enough improvement over sequential fallback to justify the extra cost. |
 
-Pi's research agent owns question decomposition, evidence management,
-checkpoints, citation checks and report writing. None of these blocks the
-search backend release.
+Research applications handle question decomposition, evidence management,
+checkpoints, citation checks and report writing. These tasks are outside
+StillSeek's scope.
