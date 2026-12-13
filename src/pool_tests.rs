@@ -4,6 +4,9 @@ use crate::config::parse;
 use crate::input::{FetchArgs, SearchArgs};
 use crate::ledger::{Ledger, Status};
 use crate::pool::Pool;
+fn op() -> crate::operation::Operation {
+    crate::operation::Operation::new(90, Default::default())
+}
 use chrono::Utc;
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
@@ -78,7 +81,7 @@ async fn exhausted_key_moves_to_next_account_of_same_provider() {
         .await;
     let p = pool(&cfg_two_tavily_and_searxng(&t.uri(), &sx.uri()));
 
-    let out = p.search(&args("rust")).await.unwrap();
+    let out = p.search(&args("rust"), &op()).await.unwrap();
     assert_eq!(out.account, "tavily:b");
     assert_eq!(out.results[0].url, "https://www.rust-lang.org/");
     // a is tried first: more quota left (1000 vs 10), same tier.
@@ -97,7 +100,7 @@ async fn exhausted_key_moves_to_next_account_of_same_provider() {
     assert_eq!(st.used, 0, "an unbilled call is refunded");
 
     // Second search skips the exhausted account without calling it.
-    let out = p.search(&args("rust")).await.unwrap();
+    let out = p.search(&args("rust"), &op()).await.unwrap();
     let skip = json!(out.attempts[0]);
     assert_eq!(skip["outcome"], "skipped");
     assert_eq!(skip["reason"], "quota_exhausted");
@@ -119,7 +122,7 @@ async fn empty_results_skip_the_whole_provider() {
     searxng_ok(&sx).await;
     let p = pool(&cfg_two_tavily_and_searxng(&t.uri(), &sx.uri()));
 
-    let out = p.search(&args("nothing here")).await.unwrap();
+    let out = p.search(&args("nothing here"), &op()).await.unwrap();
     assert_eq!(out.provider, "searxng");
     let trace = json!(out.attempts);
     assert_eq!(trace[0]["outcome"], "empty");
@@ -146,7 +149,7 @@ async fn server_error_skips_provider_and_rate_limit_cools_account() {
     searxng_ok(&sx).await;
     let p = pool(&cfg_two_tavily_and_searxng(&t.uri(), &sx.uri()));
 
-    let out = p.search(&args("q")).await.unwrap();
+    let out = p.search(&args("q"), &op()).await.unwrap();
     assert_eq!(out.provider, "searxng");
     let a = &p.accounts[0];
     let st = p.ledger.state(&a.id, &a.quota, Utc::now()).unwrap();
@@ -178,7 +181,7 @@ async fn bad_request_stops_and_bad_key_disables() {
     searxng_ok(&sx).await;
     let p = pool(&cfg_two_tavily_and_searxng(&t.uri(), &sx.uri()));
 
-    let err = p.search(&args("q")).await.unwrap_err();
+    let err = p.search(&args("q"), &op()).await.unwrap_err();
     assert_eq!(json!(err.attempts[1])["http_status"], 400);
     assert_eq!(json!(err.attempts[1])["reason"], "request_rejected");
     assert!(
@@ -206,7 +209,7 @@ async fn one_firecrawl_credit_skips_search_but_still_allows_fetch() {
     "#,
         server.uri()
     ));
-    let err = p.search(&args("rust")).await.unwrap_err();
+    let err = p.search(&args("rust"), &op()).await.unwrap_err();
     assert_eq!(
         json!(err.attempts[0]),
         json!({
@@ -226,10 +229,13 @@ async fn one_firecrawl_credit_skips_search_but_still_allows_fetch() {
         .mount(&server)
         .await;
     let out = p
-        .fetch(&FetchArgs {
-            url: "https://93.184.216.34/".into(),
-            max_chars: None,
-        })
+        .fetch(
+            &FetchArgs {
+                url: "https://93.184.216.34/".into(),
+                max_chars: None,
+            },
+            &op(),
+        )
         .await
         .unwrap();
     assert_eq!(out.provider, "firecrawl");
@@ -257,7 +263,7 @@ async fn domain_filter_and_provider_pin() {
 
     let mut a = args("q");
     a.include_domains = Some(vec!["example.org".into()]);
-    let out = p.search(&a).await.unwrap();
+    let out = p.search(&a, &op()).await.unwrap();
     assert_eq!(
         out.provider, "searxng",
         "tavily's hit is filtered out, so it counts as empty"
@@ -265,6 +271,6 @@ async fn domain_filter_and_provider_pin() {
 
     let mut a = args("q");
     a.provider = Some("searxng".into());
-    let out = p.search(&a).await.unwrap();
+    let out = p.search(&a, &op()).await.unwrap();
     assert_eq!(out.attempts.len(), 1);
 }

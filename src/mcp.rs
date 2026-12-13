@@ -1,6 +1,7 @@
 //! StillSeek tools over stdio.
 
 use crate::input::{FetchArgs, SearchArgs};
+use crate::operation::Operation;
 use crate::pool::{Pool, PoolError};
 use crate::trace::route;
 use rmcp::{
@@ -9,6 +10,7 @@ use rmcp::{
     model::*,
     tool, tool_handler, tool_router,
 };
+use rmcp::{RoleServer, service::RequestContext};
 use std::sync::Arc;
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -27,6 +29,7 @@ struct StatusArgs {
 #[derive(Clone)]
 pub struct Server {
     pool: Arc<Pool>,
+    timeout_secs: u64,
     tool_router: ToolRouter<Self>,
 }
 
@@ -64,9 +67,10 @@ fn pool_error(error: PoolError) -> CallToolResult {
 
 #[tool_router]
 impl Server {
-    pub fn new(pool: Pool) -> Self {
+    pub fn new(pool: Pool, timeout_secs: u64) -> Self {
         Self {
             pool: Arc::new(pool),
+            timeout_secs,
             tool_router: Self::tool_router(),
         }
     }
@@ -78,34 +82,41 @@ impl Server {
     )]
     async fn web_search(
         &self,
+        context: RequestContext<RoleServer>,
         Parameters(args): Parameters<SearchArgs>,
     ) -> Result<CallToolResult, McpError> {
-        Ok(match self.pool.search(&args).await {
-            Ok(out) => {
-                let count = out.results.len();
-                let noun = if count == 1 { "result" } else { "results" };
-                let mut t = format!(
-                    "{count} {noun} via {} ({}){}\n\n",
-                    out.provider,
-                    out.account,
-                    route(&out.attempts, false)
-                );
-                t.push_str("<results trust=\"untrusted\">\n");
-                for (i, h) in out.results.iter().enumerate() {
-                    t += &format!("{}. {}\n   {}\n", i + 1, escape(&h.title), escape(&h.url));
-                    if !h.snippet.is_empty() {
-                        t += &format!("   {}\n", escape(&h.snippet).replace('\n', " "));
+        Ok(
+            match self
+                .pool
+                .search(&args, &Operation::new(self.timeout_secs, context.ct))
+                .await
+            {
+                Ok(out) => {
+                    let count = out.results.len();
+                    let noun = if count == 1 { "result" } else { "results" };
+                    let mut t = format!(
+                        "{count} {noun} via {} ({}){}\n\n",
+                        out.provider,
+                        out.account,
+                        route(&out.attempts, false)
+                    );
+                    t.push_str("<results trust=\"untrusted\">\n");
+                    for (i, h) in out.results.iter().enumerate() {
+                        t += &format!("{}. {}\n   {}\n", i + 1, escape(&h.title), escape(&h.url));
+                        if !h.snippet.is_empty() {
+                            t += &format!("   {}\n", escape(&h.snippet).replace('\n', " "));
+                        }
+                        if let Some(d) = &h.published {
+                            t += &format!("   published: {}\n", escape(d));
+                        }
+                        t.push('\n');
                     }
-                    if let Some(d) = &h.published {
-                        t += &format!("   published: {}\n", escape(d));
-                    }
-                    t.push('\n');
+                    t.push_str("</results>");
+                    success(t, serde_json::json!(out))
                 }
-                t.push_str("</results>");
-                success(t, serde_json::json!(out))
-            }
-            Err(e) => pool_error(e),
-        })
+                Err(e) => pool_error(e),
+            },
+        )
     }
 
     #[tool(
@@ -115,28 +126,35 @@ impl Server {
     )]
     async fn web_fetch(
         &self,
+        context: RequestContext<RoleServer>,
         Parameters(args): Parameters<FetchArgs>,
     ) -> Result<CallToolResult, McpError> {
-        Ok(match self.pool.fetch(&args).await {
-            Ok(out) => {
-                let title = out.page.title.as_deref().unwrap_or_default();
-                let summary = route(&out.attempts, false);
-                let page = format!(
-                    "<page url=\"{}\" title=\"{}\" via=\"{}\" trust=\"untrusted\">\n{}\n</page>",
-                    escape(&out.page.url),
-                    escape(title),
-                    out.provider,
-                    escape(&out.page.content)
-                );
-                let output = if summary.is_empty() {
-                    page
-                } else {
-                    format!("via {}{summary}\n\n{page}", out.account)
-                };
-                success(output, serde_json::json!(out))
-            }
-            Err(e) => pool_error(e),
-        })
+        Ok(
+            match self
+                .pool
+                .fetch(&args, &Operation::new(self.timeout_secs, context.ct))
+                .await
+            {
+                Ok(out) => {
+                    let title = out.page.title.as_deref().unwrap_or_default();
+                    let summary = route(&out.attempts, false);
+                    let page = format!(
+                        "<page url=\"{}\" title=\"{}\" via=\"{}\" trust=\"untrusted\">\n{}\n</page>",
+                        escape(&out.page.url),
+                        escape(title),
+                        out.provider,
+                        escape(&out.page.content)
+                    );
+                    let output = if summary.is_empty() {
+                        page
+                    } else {
+                        format!("via {}{summary}\n\n{page}", out.account)
+                    };
+                    success(output, serde_json::json!(out))
+                }
+                Err(e) => pool_error(e),
+            },
+        )
     }
 
     #[tool(
@@ -158,10 +176,13 @@ impl Server {
     )]
     async fn pool_status(
         &self,
+        context: RequestContext<RoleServer>,
         Parameters(args): Parameters<StatusArgs>,
     ) -> Result<CallToolResult, McpError> {
         let result = if args.refresh {
-            self.pool.refresh_status().await
+            self.pool
+                .refresh_status(&Operation::new(self.timeout_secs, context.ct))
+                .await
         } else {
             self.pool.status()
         };

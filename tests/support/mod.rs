@@ -86,7 +86,7 @@ pub struct Mcp {
 }
 
 impl Mcp {
-    async fn send(&mut self, value: Value) {
+    pub async fn send(&mut self, value: Value) {
         let line = format!("{value}\n");
         timeout(DEADLINE, self.input.write_all(line.as_bytes()))
             .await

@@ -4,6 +4,7 @@ mod fetch_plain;
 mod input;
 mod ledger;
 mod mcp;
+mod operation;
 mod pool;
 #[cfg(test)]
 mod pool_tests;
@@ -30,6 +31,9 @@ struct Cli {
     /// Ledger database. Default: $STILLSEEK_DB or ~/.local/share/stillseek/ledger.db
     #[arg(long, global = true)]
     db: Option<PathBuf>,
+    /// Total seconds per search, fetch or refresh (1–600); per call when serving MCP.
+    #[arg(long,global=true,default_value_t=90,value_parser=clap::value_parser!(u64).range(1..=600))]
+    timeout_secs: u64,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -152,10 +156,11 @@ async fn main() -> Result<()> {
         },
     };
 
+    let operation = || operation::Operation::cli(cli.timeout_secs);
     match cli.cmd {
         Cmd::Serve => {
             use rmcp::ServiceExt;
-            let running = mcp::Server::new(pool)
+            let running = mcp::Server::new(pool, cli.timeout_secs)
                 .serve(rmcp::transport::stdio())
                 .await?;
             running.waiting().await?;
@@ -166,7 +171,7 @@ async fn main() -> Result<()> {
                 verbose,
                 quiet,
             } = output;
-            match pool.search(&args).await {
+            match pool.search(&args, &operation()).await {
                 Ok(out) if json => println!("{}", serde_json::to_string_pretty(&out)?),
                 Ok(out) => {
                     if !quiet {
@@ -198,7 +203,7 @@ async fn main() -> Result<()> {
                     verbose,
                     quiet,
                 },
-        } => match pool.fetch(&args).await {
+        } => match pool.fetch(&args, &operation()).await {
             Ok(out) if json => println!("{}", serde_json::to_string_pretty(&out)?),
             Ok(out) => {
                 if !quiet {
@@ -223,7 +228,7 @@ async fn main() -> Result<()> {
         },
         Cmd::Status { json, refresh } => {
             let result = if refresh {
-                pool.refresh_status().await
+                pool.refresh_status(&operation()).await
             } else {
                 pool.status()
             };

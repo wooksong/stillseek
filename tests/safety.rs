@@ -120,3 +120,98 @@ async fn provider_redirects_do_not_forward_requests_or_credentials() {
     client.close().await;
     assert!(trap.received_requests().await.unwrap().is_empty());
 }
+
+fn slow_config(server: &MockServer) -> Fixture {
+    Fixture::new(&format!(
+        r#"
+        [[account]]
+        provider="tavily"
+        tier=1
+        key="dummy"
+        base_url="{0}"
+        [[account]]
+        provider="keenable"
+        tier=2
+        key="dummy"
+        base_url="{0}"
+        [[account]]
+        provider="firecrawl"
+        tier=3
+        key="dummy"
+        base_url="{0}"
+    "#,
+        server.uri()
+    ))
+}
+
+#[tokio::test]
+async fn one_deadline_covers_multiple_attempts_and_settles_the_interrupted_call() {
+    let server = MockServer::start().await;
+    for endpoint in ["/search", "/v1/search"] {
+        Mock::given(path(endpoint))
+            .respond_with(
+                ResponseTemplate::new(500).set_delay(std::time::Duration::from_millis(650)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let f = slow_config(&server);
+    let failure = f
+        .cli(&["--timeout-secs", "1", "search", "wal"], false)
+        .await;
+    assert_eq!(failure["code"], "deadline_exceeded");
+    assert_eq!(failure["attempts"][1]["reason"], "timeout");
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    let status = f.cli(&["status"], true).await;
+    assert_eq!(status[1]["uncertain"], 1);
+    assert_eq!(status[1]["requests"], 1);
+    assert_eq!(status[2]["used"], 0);
+}
+
+#[tokio::test]
+async fn cancelling_one_mcp_fetch_stops_fallback_without_closing_the_server() {
+    use tokio::time::{Duration, sleep, timeout};
+    let server = MockServer::start().await;
+    Mock::given(path("/extract"))
+        .respond_with(ResponseTemplate::new(500).set_delay(Duration::from_secs(15)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let f = slow_config(&server);
+    let mut mcp = f.mcp().await;
+    mcp.send(
+        json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{
+            "name":"web_fetch","arguments":{"url":"https://93.184.216.34/wal"}
+        }}),
+    )
+    .await;
+    timeout(Duration::from_secs(5), async {
+        while server.received_requests().await.unwrap().is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    mcp.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42}}))
+        .await;
+    // rmcp suppresses replies to cancelled requests. Wait for the settled
+    // request count, not just the pending hold, on the same live session.
+    let result = timeout(Duration::from_secs(5), async {
+        loop {
+            let out = mcp.call("pool_status", json!({}), true).await;
+            if out["structuredContent"]["accounts"][0]["requests"] == 1 {
+                break out;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let rows = &result["structuredContent"]["accounts"];
+    assert_eq!(rows[0]["uncertain"], 1);
+    assert_eq!(rows[0]["requests"], 1);
+    assert_eq!(rows[1]["used"], 0);
+    mcp.close().await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}

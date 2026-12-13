@@ -73,6 +73,7 @@ pub enum Failure {
     ProviderError,
     NetworkError,
     Timeout,
+    Cancelled,
     InvalidResponse,
     FetchFailed,
 }
@@ -222,6 +223,7 @@ impl fmt::Display for Outcome {
                     Failure::ProviderError => "provider error",
                     Failure::NetworkError => "network error",
                     Failure::Timeout => "timeout",
+                    Failure::Cancelled => "cancelled",
                     Failure::InvalidResponse => "invalid response",
                     Failure::FetchFailed => "direct fetch failed",
                 };

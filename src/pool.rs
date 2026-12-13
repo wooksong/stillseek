@@ -4,6 +4,7 @@ use crate::config::Account;
 use crate::fetch_plain;
 use crate::input::{FetchArgs, SearchArgs};
 use crate::ledger::{Balance, Ledger, Settlement, State, Status, fingerprint};
+use crate::operation::Operation;
 use crate::providers::balance;
 use crate::providers::{Ctx, Hit, Page, ProviderId, SearchReq};
 use crate::signal::{CallErr, Signal};
@@ -45,6 +46,8 @@ pub enum ErrorCode {
     NoResults,
     RequestRejected,
     FetchFailed,
+    Cancelled,
+    DeadlineExceeded,
 }
 
 #[derive(Debug, Serialize)]
@@ -170,7 +173,7 @@ impl Pool {
         list
     }
 
-    pub async fn search(&self, args: &SearchArgs) -> Result<SearchOut, PoolError> {
+    pub async fn search(&self, args: &SearchArgs, op: &Operation) -> Result<SearchOut, PoolError> {
         if args.query.trim().is_empty() {
             return Err(PoolError::new(
                 ErrorCode::InvalidInput,
@@ -198,6 +201,7 @@ impl Pool {
         let mut found = None;
         let attempts = self
             .run(
+                op,
                 |a| provider.is_none_or(|p| p == a.provider),
                 ProviderId::search_cost,
                 |acc, key| {
@@ -253,15 +257,17 @@ impl Pool {
         }
     }
 
-    pub async fn fetch(&self, args: &FetchArgs) -> Result<FetchOut, PoolError> {
+    pub async fn fetch(&self, args: &FetchArgs, op: &Operation) -> Result<FetchOut, PoolError> {
         let url = args.url.as_str();
         let max_chars = args.max_chars.unwrap_or(40_000).clamp(500, 200_000);
-        let target = fetch_plain::check_url(url)
-            .await
+        let target = op
+            .wait(fetch_plain::check_url(url))
+            .await?
             .map_err(|e| PoolError::new(ErrorCode::InvalidInput, e))?;
         let mut found = None;
         let attempts = self
             .run(
+                op,
                 |a| a.provider.can_fetch(),
                 |_| 1, // One page, including Firecrawl's basic Markdown scrape.
                 |acc, key| async move {
@@ -296,12 +302,18 @@ impl Pool {
         };
         let (provider, account, mut page) = match found {
             Some(f) => f,
-            None => match fetch_plain::fetch(target).await {
-                Ok(p) => {
+            None => match op.wait(fetch_plain::fetch(target)).await {
+                Err(stop) => {
+                    let mut attempt = Attempt::plain_http(false);
+                    attempt.outcome = stop.outcome();
+                    attempts.push(attempt);
+                    return Err(PoolError::from(stop).with_attempts(attempts));
+                }
+                Ok(Ok(p)) => {
                     attempts.push(Attempt::plain_http(true));
                     ("plain-http".to_string(), "plain-http".to_string(), p)
                 }
-                Err(_) => {
+                Ok(Err(_)) => {
                     attempts.push(Attempt::plain_http(false));
                     return Err(
                         PoolError::new(ErrorCode::FetchFailed, "could not fetch the page")
@@ -323,6 +335,7 @@ impl Pool {
     /// and returns false for an empty one.
     async fn run<'s, T, F, Fut>(
         &'s self,
+        op: &Operation,
         want: impl Fn(&Account) -> bool,
         reservation_cost: fn(ProviderId) -> u64,
         call: F,
@@ -334,8 +347,12 @@ impl Pool {
     {
         let mut attempts = Vec::new();
         let mut skip: HashSet<ProviderId> = HashSet::new();
+        op.check()?;
         let order = self.order(want);
         'account: for (acc, state) in order {
+            if let Err(stop) = op.check() {
+                return Err(PoolError::from(stop).with_attempts(attempts));
+            }
             let mut note = |outcome| {
                 attempts.push(Attempt {
                     provider: acc.provider.name(),
@@ -365,9 +382,10 @@ impl Pool {
             for offset in 0..len {
                 let key = match acc.keys.get((start + offset) % len) {
                     None => String::new(),
-                    Some(secret) => match secret.get().await {
-                        Ok(k) => k,
-                        Err(_) => {
+                    Some(secret) => match op.wait(secret.get()).await {
+                        Err(stop) => return Err(PoolError::from(stop).with_attempts(attempts)),
+                        Ok(Ok(k)) => k,
+                        Ok(Err(_)) => {
                             note(Outcome::local_skip(SkipReason::KeyUnavailable));
                             continue;
                         }
@@ -392,7 +410,23 @@ impl Pool {
                             return Err(db_error("reserve").with_attempts(attempts));
                         }
                     };
-                let (step, outcome) = match call(acc, key).await {
+                // Do not drop the whole routing future on interruption: settle
+                // the active reservation before returning the trace.
+                let result = match op.wait(call(acc, key)).await {
+                    Ok(result) => result,
+                    Err(stop) => {
+                        let failure = stop.outcome();
+                        let outcome = Settlement::Failed(Signal::Transient, failure.to_string());
+                        note(failure);
+                        let error =
+                            match self.ledger.settle(ticket, &acc.quota, Utc::now(), outcome) {
+                                Ok(()) => PoolError::from(stop),
+                                Err(_) => db_error("settle"),
+                            };
+                        return Err(error.with_attempts(attempts));
+                    }
+                };
+                let (step, outcome) = match result {
                     Ok((items, remaining)) => {
                         let step = if accept(acc, items) {
                             note(Outcome::Success);
@@ -488,7 +522,7 @@ impl Pool {
         Ok(Recovery { cleared })
     }
 
-    pub async fn refresh_status(&self) -> Result<Vec<AccountStatus>, PoolError> {
+    pub async fn refresh_status(&self, op: &Operation) -> Result<Vec<AccountStatus>, PoolError> {
         // Never forward billing credentials or URL keys on a redirect.
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -501,7 +535,7 @@ impl Pool {
         let mut refreshed = std::collections::HashMap::new();
         for a in &self.accounts {
             let outcome = if balance::supported(a.provider) {
-                self.refresh_account(a, &http).await?
+                op.wait(self.refresh_account(a, &http)).await??
             } else {
                 "unsupported"
             };
