@@ -193,7 +193,11 @@ impl Ledger {
             &conn,
             id,
             "cooldown",
-            Some(now.timestamp() + secs as i64),
+            Some(
+                now.timestamp()
+                    .saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
+                    .min(DateTime::<Utc>::MAX_UTC.timestamp()),
+            ),
             Some(note),
         )
     }

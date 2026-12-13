@@ -381,3 +381,25 @@ async fn tavily_extract_and_classify() {
     };
     assert_eq!(ProviderId::Tavily.classify(&e), Signal::Exhausted);
 }
+
+#[tokio::test]
+async fn ambiguous_denials_and_foreign_reset_units_do_not_disable_accounts() {
+    for status in [403, 429] {
+        let m = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(status).insert_header("x-ratelimit-reset", "1893456000"),
+            )
+            .mount(&m)
+            .await;
+        let err = run(ProviderId::Tavily, &m, "dummy").await.err().unwrap();
+        assert_eq!(
+            ProviderId::Tavily.classify(&err),
+            if status == 403 {
+                Signal::Transient
+            } else {
+                Signal::RateLimited(None)
+            }
+        );
+    }
+}

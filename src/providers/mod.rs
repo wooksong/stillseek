@@ -207,6 +207,16 @@ pub struct Resp {
     pub headers: HeaderMap,
 }
 
+fn retry_seconds(value: &str) -> Option<u64> {
+    value.parse().ok().or_else(|| {
+        let at = httpdate::parse_http_date(value).ok()?;
+        let delay = at
+            .duration_since(std::time::SystemTime::now())
+            .unwrap_or_default();
+        Some(delay.as_secs() + u64::from(delay.subsec_nanos() > 0))
+    })
+}
+
 fn transport_error(e: reqwest::Error) -> CallErr {
     if e.is_timeout() {
         CallErr::Timeout
@@ -217,15 +227,23 @@ fn transport_error(e: reqwest::Error) -> CallErr {
 
 /// Send a request; non-2xx becomes `CallErr::Http` with the body kept for classify.
 pub async fn send(rb: reqwest::RequestBuilder) -> Result<Resp, CallErr> {
+    send_with_reset(rb, false).await
+}
+
+// Only Brave uses relative, comma-separated seconds. Other providers may use
+// epoch seconds or ISO dates in the same header.
+async fn send_with_reset(rb: reqwest::RequestBuilder, brave: bool) -> Result<Resp, CallErr> {
     let r = rb.send().await.map_err(transport_error)?;
     let status = r.status().as_u16();
     let headers = r.headers().clone();
     let retry_after = headers
         .get(RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        // Brave sends no Retry-After; the first X-RateLimit-Reset value is the wait.
+        .and_then(|v| retry_seconds(v.trim()))
         .or_else(|| {
+            if !brave {
+                return None;
+            }
             headers
                 .get("x-ratelimit-reset")?
                 .to_str()

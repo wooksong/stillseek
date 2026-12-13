@@ -2474,6 +2474,7 @@ dependencies = [
  "chrono",
  "clap",
  "html2text",
+ "httpdate",
  "keyring",
  "reqwest",
  "rmcp",

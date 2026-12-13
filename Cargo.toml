@@ -10,6 +10,7 @@ anyhow = "1.0.105"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6.10", features = ["derive"] }
 html2text = "0.17.4"
+httpdate = "1.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls"] }
 rmcp = { version = "3.13.0", features = ["server", "transport-io", "macros"] }
 rpassword = "7"

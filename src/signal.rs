@@ -47,7 +47,9 @@ impl std::fmt::Display for CallErr {
 /// The rule every provider starts from.
 pub fn by_status(status: u16, retry_after: Option<u64>) -> Signal {
     match status {
-        401 | 403 => Signal::AuthFailed,
+        401 => Signal::AuthFailed,
+        // A missing feature, disabled response format or proxy can also return 403.
+        403 => Signal::Transient,
         402 => Signal::Exhausted,
         429 => Signal::RateLimited(retry_after),
         408 | 500..=599 => Signal::Transient,

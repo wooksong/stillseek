@@ -50,7 +50,7 @@ pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
         return Err(CallErr::Http {
             status,
             retry_after: None,
-            body: err.to_string(),
+            body: json!({"target_error": true}).to_string(),
         });
     }
     Ok(Out {
@@ -77,6 +77,10 @@ pub fn classify(e: &CallErr) -> Signal {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let code = s(&v, &["code"]);
     match (*status, s(&v, &["type"]).as_str()) {
+        _ if v.get("target_error") == Some(&Value::Bool(true)) || v["type"] == "target_error" => {
+            Signal::Transient
+        }
+        _ if code == "invalid_api_key" => Signal::AuthFailed,
         (_, "billing_error") | (402, _) => Signal::Exhausted,
         (_, "authentication_error") => Signal::AuthFailed,
         (429, _) if code == "public_domain_requires_api_key" => Signal::ClientError,

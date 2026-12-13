@@ -27,7 +27,7 @@ fn monthly_remaining(h: &HeaderMap) -> Option<u64> {
 
 pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr> {
     let count = r.max_results.to_string();
-    let res = send(
+    let res = send_with_reset(
         c.http
             .get(format!("{}/res/v1/web/search", c.base(BASE)))
             .header("X-Subscription-Token", c.key)
@@ -37,6 +37,7 @@ pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr
                 ("count", count.as_str()),
                 ("text_decorations", "false"),
             ]),
+        true,
     )
     .await?;
     Ok(Out {
