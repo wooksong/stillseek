@@ -437,12 +437,23 @@ impl Pool {
                     };
                 // Do not drop the whole routing future on interruption: settle
                 // the active reservation before returning the trace.
-                let result = match op.wait(call(acc, key)).await {
+                let mut dispatched = false;
+                let pending = async {
+                    dispatched = true;
+                    call(acc, key).await
+                };
+                let result = match op.wait(pending).await {
                     Ok(result) => result,
                     Err(stop) => {
-                        let failure = stop.outcome();
-                        let outcome = Settlement::Failed(Signal::Transient, failure.to_string());
-                        note(failure);
+                        let outcome = if dispatched {
+                            let failure = stop.outcome();
+                            let settlement =
+                                Settlement::Failed(Signal::Transient, failure.to_string());
+                            note(failure);
+                            settlement
+                        } else {
+                            Settlement::NotSent
+                        };
                         let error =
                             match self.ledger.settle(ticket, &acc.quota, Utc::now(), outcome) {
                                 Ok(()) => PoolError::from(stop),

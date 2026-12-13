@@ -75,6 +75,7 @@ pub(super) fn record(
 ) -> Result<()> {
     let Reservation { id, serial, key } = ticket;
     let (signal, note) = match outcome {
+        Settlement::NotSent => return Ok(()),
         Settlement::Success(_) => {
             // Normally no retry row (or credential digest) is needed after
             // success. Keep a watermark only while an older call can reply.

@@ -77,6 +77,8 @@ pub struct Reservation {
 }
 
 pub enum Settlement {
+    /// Cancelled before the provider future was polled. No attempt took place.
+    NotSent,
     Success(Option<u64>),
     Failed(Signal, String),
 }
@@ -301,6 +303,9 @@ impl Ledger {
                 "UPDATE account SET used=used-?2 WHERE id=?1 AND period=?3",
                 params![id, cost, window],
             )?;
+        }
+        if matches!(outcome, Settlement::NotSent) {
+            return Ok(tx.commit()?);
         }
         tx.execute(
             "UPDATE meter SET requests=requests+1, uncertain=uncertain+?2 WHERE id=?1",
@@ -568,6 +573,16 @@ mod tests {
         .unwrap();
         let s = l.state("t:a", &MONTHLY, jan).unwrap();
         assert_eq!((s.used, s.requests, s.uncertain), (1, 1, 1));
+    }
+
+    #[test]
+    fn cancellation_before_dispatch_returns_the_hold_without_counting_a_request() {
+        let l = Ledger::in_memory().unwrap();
+        let now = at(2026, 12, 11);
+        l.settle(book(&l, 1, now), &MONTHLY, now, Settlement::NotSent)
+            .unwrap();
+        let state = l.state("t:a", &MONTHLY, now).unwrap();
+        assert_eq!((state.used, state.requests, state.uncertain), (0, 0, 0));
     }
 
     #[test]
