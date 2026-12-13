@@ -3,7 +3,7 @@
 use crate::config::Account;
 use crate::fetch_plain;
 use crate::input::{FetchArgs, SearchArgs};
-use crate::ledger::{Ledger, State, Status};
+use crate::ledger::{Balance, Ledger, Settlement, State, Status};
 use crate::providers::{Ctx, Hit, Page, ProviderId, SearchReq};
 use crate::signal::{CallErr, Signal};
 use crate::trace::{Attempt, Outcome, SkipReason};
@@ -83,6 +83,10 @@ pub struct AccountStatus {
     pub account: String,
     pub tier: u8,
     pub used: u64,
+    pub requests: u64,
+    pub uncertain: u64,
+    pub local_unit: &'static str,
+    pub balances: Vec<Balance>,
     pub remaining: Option<u64>,
     pub status: String,
     pub until: Option<String>,
@@ -293,23 +297,29 @@ impl Pool {
                 note(Outcome::local_skip(SkipReason::ProviderSkipped));
                 continue;
             }
+            let db_error = |phase: &str| {
+                PoolError::new(
+                    ErrorCode::DatabaseError,
+                    format!("cannot {phase} ledger for {}", acc.id),
+                )
+            };
             if state.is_none() {
                 note(Outcome::local_skip(SkipReason::LedgerUnavailable));
-                continue;
+                return Err(db_error("read").with_attempts(attempts));
             }
             let cost = reservation_cost(acc.provider);
-            let now = Utc::now();
-            let state = match self.ledger.reserve(&acc.id, &acc.quota, cost, now) {
-                Ok((true, state)) => state,
-                Ok((false, state)) => {
+            let (ticket, state) = match self.ledger.reserve(&acc.id, &acc.quota, cost, Utc::now()) {
+                Ok((Some(ticket), state)) => (ticket, state),
+                Ok((None, state)) => {
                     note(Outcome::denied(&state, cost));
                     continue;
                 }
                 Err(_) => {
                     note(Outcome::local_skip(SkipReason::LedgerUnavailable));
-                    continue;
+                    return Err(db_error("reserve").with_attempts(attempts));
                 }
             };
+            let settle = |outcome| self.ledger.settle(ticket, &acc.quota, Utc::now(), outcome);
             // Spread calls over an account's keys.
             let key = match acc.keys.get((state.used as usize) % acc.keys.len().max(1)) {
                 None => String::new(),
@@ -318,56 +328,43 @@ impl Pool {
                     Err(_) => {
                         // Locked vault or missing entry: not the provider's fault, so the
                         // ledger keeps no mark. The secret remembers the failure for a while.
-                        let _ = self.ledger.refund(&acc.id, cost);
                         note(Outcome::local_skip(SkipReason::KeyUnavailable));
+                        if settle(Settlement::NotSent).is_err() {
+                            return Err(db_error("settle").with_attempts(attempts));
+                        }
                         continue;
                     }
                 },
             };
-            let step = match call(acc, key).await {
+            let (step, outcome) = match call(acc, key).await {
                 Ok((items, remaining)) => {
-                    if let Some(r) = remaining {
-                        let _ = self.ledger.set_remaining(&acc.id, &acc.quota, r);
-                    }
-                    if accept(acc, items) {
+                    let step = if accept(acc, items) {
                         note(Outcome::Success);
                         Step::Done(())
                     } else {
                         note(Outcome::Empty);
                         Step::SkipProvider
-                    }
+                    };
+                    (step, Settlement::Success(remaining))
                 }
                 Err(e) => {
-                    let _ = self.ledger.refund(&acc.id, cost);
                     let sig = acc.provider.classify(&e);
                     let failure = Outcome::failure(sig, &e);
-                    let message = failure.to_string();
+                    let outcome = Settlement::Failed(sig, failure.to_string());
                     note(failure);
-                    match sig {
-                        Signal::Exhausted => {
-                            let _ = self
-                                .ledger
-                                .mark_exhausted(&acc.id, &acc.quota, now, &message);
-                            Step::Next
-                        }
-                        Signal::RateLimited(secs) => {
-                            let _ = self.ledger.mark_cooldown(
-                                &acc.id,
-                                secs.unwrap_or(60),
-                                now,
-                                &message,
-                            );
-                            Step::Next
-                        }
-                        Signal::AuthFailed => {
-                            let _ = self.ledger.mark_disabled(&acc.id, &message);
+                    let step = match sig {
+                        Signal::Exhausted | Signal::RateLimited(_) | Signal::AuthFailed => {
                             Step::Next
                         }
                         Signal::Transient => Step::SkipProvider,
                         Signal::ClientError => Step::Stop,
-                    }
+                    };
+                    (step, outcome)
                 }
             };
+            if settle(outcome).is_err() {
+                return Err(db_error("settle").with_attempts(attempts));
+            }
             match step {
                 Step::Done(()) => return Ok(attempts),
                 Step::Next => {}
@@ -400,6 +397,14 @@ impl Pool {
                     account: a.id.clone(),
                     tier: a.tier,
                     used: s.used,
+                    requests: s.requests,
+                    uncertain: s.uncertain,
+                    balances: s.balances,
+                    local_unit: if a.provider == ProviderId::Firecrawl {
+                        "credits"
+                    } else {
+                        "requests"
+                    },
                     remaining: s.remaining,
                     status: status_word(&s.status).into(),
                     until: s

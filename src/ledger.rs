@@ -1,12 +1,13 @@
 //! The quota ledger. One SQLite file shared by every stillseek process.
 //!
-//! The ledger is an estimate: it counts what this tool spent. A provider's own
-//! "quota exhausted" answer, or a remaining-count it reports, always wins.
+//! Local limits count reservations. Provider snapshots are observations, never refunds.
 
 use crate::config::Quota;
+use crate::signal::Signal;
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -25,11 +26,56 @@ pub enum Status {
 #[derive(Debug, Clone)]
 pub struct State {
     pub used: u64,
+    pub requests: u64,
+    pub uncertain: u64,
+    pub balances: Vec<Balance>,
     pub remaining: Option<u64>,
     pub status: Status,
     /// Unix seconds: when an exhausted account refills or a cooldown ends.
     pub until: Option<i64>,
     pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Balance {
+    pub scope: String,
+    pub unit: String,
+    pub remaining: serde_json::Number,
+    pub source: String,
+    pub observed_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<String>,
+}
+
+impl Balance {
+    pub fn response(id: &str, remaining: u64, now: DateTime<Utc>) -> Self {
+        let (scope, unit) = if id.starts_with("brave:") {
+            ("subscription_month", "requests")
+        } else {
+            ("organization", "credits")
+        };
+        Self {
+            scope: scope.into(),
+            unit: unit.into(),
+            remaining: remaining.into(),
+            source: "provider_response".into(),
+            observed_at: now.to_rfc3339(),
+            reset_at: None,
+        }
+    }
+}
+
+/// A single-use handle. Only its owner can settle this request.
+#[derive(Debug)]
+pub struct Reservation {
+    id: String,
+    serial: i64,
+}
+
+pub enum Settlement {
+    Success(Option<u64>),
+    Failed(Signal, String),
+    NotSent,
 }
 
 const LOCAL_EXHAUSTION: &str = "ledger: not enough quota left";
@@ -92,7 +138,19 @@ impl Ledger {
                 status TEXT NOT NULL DEFAULT 'ok',
                 until INTEGER,
                 note TEXT
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS meter (
+                id TEXT PRIMARY KEY,
+                requests INTEGER NOT NULL DEFAULT 0,
+                uncertain INTEGER NOT NULL DEFAULT 0,
+                observed INTEGER NOT NULL DEFAULT 0,
+                balances TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE IF NOT EXISTS pending (
+                serial INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL, period TEXT NOT NULL, cost INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS pending_account ON pending(id);",
         )
     }
 
@@ -132,92 +190,113 @@ impl Ledger {
         Ok(st)
     }
 
-    /// Spend `cost` if the account can take it. Returns the state seen, and
-    /// whether the spend happened.
+    /// Check and reserve in one transaction, shared across processes.
     pub fn reserve(
         &self,
         id: &str,
         quota: &Quota,
         cost: u64,
         now: DateTime<Utc>,
-    ) -> Result<(bool, State)> {
+    ) -> Result<(Option<Reservation>, State)> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let st = load(&tx, id, quota, now)?;
-        let ok = st.status == Status::Ok && st.remaining.is_none_or(|r| r >= cost);
-        if ok {
+        let mut ticket = None;
+        if st.status == Status::Ok && st.remaining.is_none_or(|n| n >= cost) {
+            let cost = i64::try_from(cost)?;
             tx.execute(
-                "UPDATE account SET used = used + ?2 WHERE id = ?1",
-                params![id, cost as i64],
+                "UPDATE account SET used=used+?2 WHERE id=?1",
+                params![id, cost],
             )?;
+            tx.execute(
+                "INSERT INTO pending(id,period,cost) SELECT id,period,?2 FROM account WHERE id=?1",
+                params![id, cost],
+            )?;
+            ticket = Some(Reservation {
+                id: id.into(),
+                serial: tx.last_insert_rowid(),
+            });
         } else if st.status == Status::Ok && st.remaining == Some(0) {
-            // A positive balance can still pay for a cheaper operation.
-            let (_, next) = period(quota, now);
-            set_status(&tx, id, "exhausted", next, Some(LOCAL_EXHAUSTION))?;
+            set_status(
+                &tx,
+                id,
+                "exhausted",
+                period(quota, now).1,
+                Some(LOCAL_EXHAUSTION),
+            )?;
         }
         tx.commit()?;
-        Ok((ok, st))
+        Ok((ticket, st))
     }
 
-    /// Give back a reservation for a call the provider did not bill.
-    pub fn refund(&self, id: &str, cost: u64) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "UPDATE account SET used = MAX(0, used - ?2) WHERE id = ?1",
-            params![id, cost as i64],
-        )?;
-        Ok(())
-    }
-
-    /// The provider said the quota is gone. Hold the account until it refills.
-    pub fn mark_exhausted(
+    /// An expired reservation cannot refund a new period. A transaction failure
+    /// leaves the original hold in place rather than silently permitting overspend.
+    pub fn settle(
         &self,
-        id: &str,
+        ticket: Reservation,
         quota: &Quota,
         now: DateTime<Utc>,
-        note: &str,
+        outcome: Settlement,
     ) -> Result<()> {
-        let (_, next) = period(quota, now);
-        // Unlimited accounts can't be "exhausted"; a 402 there means billing trouble: pause an hour.
-        let until = match quota {
-            Quota::Unlimited => Some(now.timestamp() + 3600),
-            _ => next,
-        };
-        let conn = self.conn.lock().unwrap();
-        set_status(&conn, id, "exhausted", until, Some(note))
-    }
-
-    pub fn mark_cooldown(&self, id: &str, secs: u64, now: DateTime<Utc>, note: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        set_status(
-            &conn,
-            id,
-            "cooldown",
-            Some(
-                now.timestamp()
-                    .saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
-                    .min(DateTime::<Utc>::MAX_UTC.timestamp()),
-            ),
-            Some(note),
-        )
-    }
-
-    pub fn mark_disabled(&self, id: &str, note: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        set_status(&conn, id, "disabled", None, Some(note))
-    }
-
-    /// The provider told us how much is left: trust it over our count.
-    pub fn set_remaining(&self, id: &str, quota: &Quota, remaining: u64) -> Result<()> {
-        if let Some(amount) = quota.amount() {
-            let used = amount.saturating_sub(remaining);
-            let conn = self.conn.lock().unwrap();
-            conn.execute(
-                "UPDATE account SET used = ?2 WHERE id = ?1",
-                params![id, used as i64],
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Reservation { id, serial } = ticket;
+        let Some((window, cost)) = tx
+            .query_row(
+                "SELECT period,cost FROM pending WHERE id=?1 AND serial=?2",
+                params![id, serial],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(());
+        }; // rollover retired this request
+        tx.execute("DELETE FROM pending WHERE serial=?1", [serial])?;
+        if window != period(quota, now).0 {
+            return Ok(tx.commit()?);
+        }
+        let sent = !matches!(outcome, Settlement::NotSent);
+        let unknown = matches!(outcome, Settlement::Failed(Signal::Transient, _));
+        if !unknown && !matches!(outcome, Settlement::Success(_)) {
+            tx.execute(
+                "UPDATE account SET used=used-?2 WHERE id=?1 AND period=?3",
+                params![id, cost, window],
             )?;
         }
-        Ok(())
+        tx.execute(
+            "UPDATE meter SET requests=requests+?2, uncertain=uncertain+?3 WHERE id=?1",
+            params![id, sent, if unknown { cost } else { 0 }],
+        )?;
+        match outcome {
+            Settlement::Success(Some(n)) => {
+                let data = serde_json::to_string(&[Balance::response(&id, n, now)])?;
+                tx.execute(
+                    "UPDATE meter SET balances=?2,observed=?3 WHERE id=?1 AND observed<?3",
+                    params![id, data, serial],
+                )?;
+            }
+            Settlement::Failed(signal, note) => match signal {
+                Signal::Exhausted => {
+                    let until = match quota {
+                        Quota::Unlimited => Some(now.timestamp() + 3600),
+                        _ => period(quota, now).1,
+                    };
+                    set_status(&tx, &id, "exhausted", until, Some(&note))?;
+                }
+                Signal::RateLimited(wait) => {
+                    let secs = wait.unwrap_or(60);
+                    let until = now
+                        .timestamp()
+                        .saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
+                        .min(DateTime::<Utc>::MAX_UTC.timestamp());
+                    set_status(&tx, &id, "cooldown", Some(until), Some(&note))?;
+                }
+                Signal::AuthFailed => set_status(&tx, &id, "disabled", None, Some(&note))?,
+                _ => {}
+            },
+            _ => {}
+        }
+        Ok(tx.commit()?)
     }
 }
 
@@ -247,6 +326,7 @@ fn load(conn: &Connection, id: &str, quota: &Quota, now: DateTime<Utc>) -> Resul
         "INSERT OR IGNORE INTO account (id, period) VALUES (?1, ?2)",
         params![id, period_key],
     )?;
+    conn.execute("INSERT OR IGNORE INTO meter(id) VALUES (?1)", [id])?;
     let row: Option<Row> = conn
         .query_row(
             "SELECT period, used, status, until, note FROM account WHERE id = ?1",
@@ -260,7 +340,9 @@ fn load(conn: &Connection, id: &str, quota: &Quota, now: DateTime<Utc>) -> Resul
     // New period: the quota refilled. Disabled (bad key) stays disabled.
     if stored_period != period_key {
         used = 0;
-        if status != "disabled" {
+        conn.execute("DELETE FROM pending WHERE id=?1", [id])?;
+        conn.execute("UPDATE meter SET requests=0,uncertain=0 WHERE id=?1", [id])?;
+        if status != "disabled" && status != "cooldown" {
             status = "ok".into();
             until = None;
             note = None;
@@ -291,7 +373,13 @@ fn load(conn: &Connection, id: &str, quota: &Quota, now: DateTime<Utc>) -> Resul
         "disabled" => Status::Disabled,
         _ => Status::Ok,
     };
+    let (requests,uncertain,data)=conn.query_row(
+        "SELECT requests, uncertain + COALESCE((SELECT SUM(cost) FROM pending WHERE id=?1),0),balances FROM meter WHERE id=?1",
+        [id], |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?;
     Ok(State {
+        requests: requests.try_into()?,
+        uncertain: uncertain.try_into()?,
+        balances: serde_json::from_str(&data)?,
         used,
         remaining: quota.amount().map(|a| a.saturating_sub(used)),
         status,
@@ -334,10 +422,10 @@ mod tests {
         let l = Ledger::in_memory().unwrap();
         let now = at(2026, 12, 11);
         for _ in 0..3 {
-            assert!(l.reserve("t:a", &MONTHLY, 1, now).unwrap().0);
+            assert!(l.reserve("t:a", &MONTHLY, 1, now).unwrap().0.is_some());
         }
         let (ok, st) = l.reserve("t:a", &MONTHLY, 1, now).unwrap();
-        assert!(!ok);
+        assert!(ok.is_none());
         assert_eq!(st.remaining, Some(0));
         assert_eq!(
             l.state("t:a", &MONTHLY, now).unwrap().status,
@@ -351,51 +439,86 @@ mod tests {
     fn a_large_request_does_not_block_a_cheaper_one() {
         let l = Ledger::in_memory().unwrap();
         let now = at(2026, 12, 11);
-        assert!(l.reserve("t:a", &MONTHLY, 2, now).unwrap().0);
-        assert!(!l.reserve("t:a", &MONTHLY, 2, now).unwrap().0);
-        assert!(l.reserve("t:a", &MONTHLY, 1, now).unwrap().0);
+        book(&l, 2, now);
+        assert!(l.reserve("t:a", &MONTHLY, 2, now).unwrap().0.is_none());
+        book(&l, 1, now);
+    }
+
+    fn book(l: &Ledger, cost: u64, now: DateTime<Utc>) -> Reservation {
+        l.reserve("t:a", &MONTHLY, cost, now).unwrap().0.unwrap()
     }
 
     #[test]
-    fn a_refund_reopens_only_a_locally_exhausted_account() {
+    fn refund_reopens_a_locally_exhausted_account() {
         let l = Ledger::in_memory().unwrap();
         let now = at(2026, 12, 11);
-        assert!(l.reserve("t:a", &MONTHLY, 3, now).unwrap().0);
-        assert!(!l.reserve("t:a", &MONTHLY, 1, now).unwrap().0);
-        l.refund("t:a", 1).unwrap();
-        assert!(l.reserve("t:a", &MONTHLY, 1, now).unwrap().0);
-        l.mark_exhausted("t:a", &MONTHLY, now, "HTTP 432").unwrap();
-        l.refund("t:a", 1).unwrap();
-        assert!(!l.reserve("t:a", &MONTHLY, 1, now).unwrap().0);
+        let a = book(&l, 3, now);
+        assert!(l.reserve("t:a", &MONTHLY, 1, now).unwrap().0.is_none());
+        l.settle(a, &MONTHLY, now, Settlement::NotSent).unwrap();
+        let b = book(&l, 1, now);
+        l.settle(
+            b,
+            &MONTHLY,
+            now,
+            Settlement::Failed(Signal::Exhausted, "quota".into()),
+        )
+        .unwrap();
+        assert!(l.reserve("t:a", &MONTHLY, 1, now).unwrap().0.is_none());
     }
 
     #[test]
-    fn refund_and_provider_remaining() {
+    fn out_of_order_balances_never_change_local_usage() {
         let l = Ledger::in_memory().unwrap();
         let now = at(2026, 12, 11);
-        l.reserve("t:a", &MONTHLY, 2, now).unwrap();
-        l.refund("t:a", 2).unwrap();
-        assert_eq!(l.state("t:a", &MONTHLY, now).unwrap().used, 0);
-        l.set_remaining("t:a", &MONTHLY, 1).unwrap();
-        assert_eq!(l.state("t:a", &MONTHLY, now).unwrap().remaining, Some(1));
+        let older = book(&l, 1, now);
+        let newer = book(&l, 2, now);
+        l.settle(newer, &MONTHLY, now, Settlement::Success(Some(999)))
+            .unwrap();
+        l.settle(older, &MONTHLY, now, Settlement::Success(Some(1000)))
+            .unwrap();
+        let s = l.state("t:a", &MONTHLY, now).unwrap();
+        assert_eq!((s.used, s.requests, s.uncertain), (3, 2, 0));
+        assert_eq!(s.balances[0].remaining, serde_json::Number::from(999));
     }
 
     #[test]
-    fn cooldown_expires_and_disabled_survives_refill() {
+    fn late_refund_cannot_spend_another_periods_reservation() {
         let l = Ledger::in_memory().unwrap();
-        let now = at(2026, 12, 11);
-        l.state("t:a", &MONTHLY, now).unwrap();
-        l.mark_cooldown("t:a", 60, now, "429").unwrap();
-        assert!(!l.reserve("t:a", &MONTHLY, 1, now).unwrap().0);
-        let later = now + chrono::Duration::seconds(61);
-        assert!(l.reserve("t:a", &MONTHLY, 1, later).unwrap().0);
+        let dec = at(2026, 12, 31);
+        let jan = at(2027, 1, 1);
+        let old = book(&l, 2, dec);
+        let current = book(&l, 1, jan);
+        l.settle(old, &MONTHLY, jan, Settlement::NotSent).unwrap();
+        l.settle(
+            current,
+            &MONTHLY,
+            jan,
+            Settlement::Failed(Signal::Transient, "timeout".into()),
+        )
+        .unwrap();
+        let s = l.state("t:a", &MONTHLY, jan).unwrap();
+        assert_eq!((s.used, s.requests, s.uncertain), (1, 1, 1));
+    }
 
-        l.state("t:b", &MONTHLY, now).unwrap();
-        l.mark_disabled("t:b", "401").unwrap();
-        assert_eq!(
-            l.state("t:b", &MONTHLY, at(2027, 2, 1)).unwrap().status,
-            Status::Disabled
+    #[test]
+    fn cooldown_survives_refill_but_expires_at_its_deadline() {
+        let l = Ledger::in_memory().unwrap();
+        let now = at(2026, 12, 31);
+        let a = book(&l, 1, now);
+        l.settle(
+            a,
+            &MONTHLY,
+            now,
+            Settlement::Failed(Signal::RateLimited(Some(86400)), "429".into()),
+        )
+        .unwrap();
+        assert!(
+            l.reserve("t:a", &MONTHLY, 1, now + chrono::Duration::hours(15))
+                .unwrap()
+                .0
+                .is_none()
         );
+        book(&l, 1, now + chrono::Duration::days(1));
     }
 
     #[test]
@@ -410,7 +533,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let l = Ledger::open(&p).unwrap();
                     (0..10)
-                        .filter(|_| l.reserve("s:x", &q, 1, now).unwrap().0)
+                        .filter(|_| l.reserve("s:x", &q, 1, now).unwrap().0.is_some())
                         .count()
                 })
             })
