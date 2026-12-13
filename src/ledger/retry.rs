@@ -76,7 +76,21 @@ pub(super) fn record(
     let Reservation { id, serial, key } = ticket;
     let (signal, note) = match outcome {
         Settlement::Success(_) => {
-            // Retain the serial so a late rejection can't undo a newer success.
+            // Normally no retry row (or credential digest) is needed after
+            // success. Keep a watermark only while an older call can reply.
+            let overlapping = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending WHERE id=?1 AND serial<?2)",
+                params![id, serial],
+                |r| r.get::<_, bool>(0),
+            )?;
+            if !overlapping {
+                db.execute(
+                    "DELETE FROM retry WHERE id=?1 AND NOT disabled AND serial<?2
+                    AND (length(scope)=0 OR scope=?3)",
+                    params![id, serial, key],
+                )?;
+                return Ok(());
+            }
             for scope in [&[][..], key.as_slice()] {
                 db.execute(
                     "INSERT INTO retry VALUES (?1,?2,?3,0,NULL,NULL,0)
@@ -171,6 +185,32 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_late_rejection_cannot_undo_a_newer_success() {
+        let l = Ledger::in_memory().unwrap();
+        let q = Quota::Unlimited;
+        let now = Utc::now();
+        let reserve = || l.reserve_for("a", &q, 1, now, vec![1]).unwrap().0.unwrap();
+        let old = reserve();
+        let new = reserve();
+        l.settle(new, &q, now, Settlement::Success(None)).unwrap();
+        l.settle(
+            old,
+            &q,
+            now,
+            Settlement::Failed(Signal::KeyExhausted, "late".into()),
+        )
+        .unwrap();
+        l.settle(reserve(), &q, now, Settlement::Success(None))
+            .unwrap();
+        let db = l.conn.lock().unwrap();
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM retry", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
     #[test]
     fn manual_recovery_supersedes_inflight_exhaustion_but_not_accounting() {
         let l = Ledger::in_memory().unwrap();
