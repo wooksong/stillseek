@@ -267,3 +267,79 @@ async fn extraction_keeps_the_url_and_reports_only_the_providers_called() {
     assert_eq!(status(&cli).await, status(&mcp).await);
     assert_eq!(server.received_requests().await.unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn one_local_credit_cannot_be_spent_twice_by_cli_and_mcp() {
+    let server = MockServer::start().await;
+    Mock::given(path("/search"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(150))
+                .set_body_json(json!({"results":[{"url":"https://example.org","title":"ok"}]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cfg = format!(
+        "[[account]]\nprovider='tavily'\nkey='dummy'\nbase_url='{}'\nquota={{kind='once',amount=1}}",
+        server.uri()
+    );
+    let f = Fixture::new(&cfg);
+    let mut client = f.mcp().await;
+    let mut cmd = f.command();
+    cmd.args(["search", QUERY, "--json"]);
+    let (cli, mcp) = tokio::join!(
+        cmd.output(),
+        client.request(
+            "tools/call",
+            json!({"name":"web_search","arguments":{"query":QUERY}})
+        )
+    );
+    let cli = cli.unwrap();
+    assert_eq!(cli.status.success(), mcp["result"]["isError"] == true);
+    let out: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let denied = if cli.status.success() {
+        &mcp["result"]["structuredContent"]
+    } else {
+        &out
+    };
+    assert_eq!(denied["attempts"][0]["outcome"], "skipped");
+    client.close().await;
+    let rows = status(&f).await;
+    assert_eq!(rows[0]["requests"], 1);
+    assert_eq!(rows[0]["used"], 1);
+    assert_eq!(rows[0]["uncertain"], 0);
+}
+
+#[tokio::test]
+async fn failed_reservations_and_settlements_are_not_exhaustion() {
+    let server = MockServer::start().await;
+    fallback(&server).await;
+    Mock::given(path("/search"))
+        .respond_with(ResponseTemplate::new(432))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for (phase, operation) in [("reserve", "INSERT"), ("settle", "DELETE")] {
+        let f = Fixture::new(&config(&server));
+        let mut client = f.mcp().await;
+        let db = rusqlite::Connection::open(f.0.path().join("ledger.db")).unwrap();
+        db.execute_batch(&format!("CREATE TRIGGER fail BEFORE {operation} ON pending BEGIN SELECT RAISE(ABORT, 'private detail'); END;")).unwrap();
+        let error = f.cli(&["search", QUERY], false).await;
+        assert_eq!(
+            error,
+            client
+                .call("web_search", json!({"query":QUERY}), false)
+                .await["structuredContent"]
+        );
+        assert_eq!(error["code"], "database_error");
+        assert!(error["error"].as_str().unwrap().contains(phase));
+        assert!(!error.to_string().contains("private detail"));
+        let held = if phase == "settle" { 2 } else { 0 };
+        let rows = f.cli(&["status"], true).await;
+        assert_eq!(rows[0]["uncertain"], held);
+        assert_eq!(rows[0]["used"], held);
+        client.close().await;
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
