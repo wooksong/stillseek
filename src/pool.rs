@@ -83,7 +83,11 @@ impl Pool {
             .user_agent(concat!("stillseek/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("http client");
-        Self { accounts, ledger, http }
+        Self {
+            accounts,
+            ledger,
+            http,
+        }
     }
 
     /// Accounts to try, best first: lower tier, then more quota left.
@@ -123,9 +127,17 @@ impl Pool {
                 |acc, key| {
                     let req = req.clone();
                     async move {
-                        let ctx = Ctx { http: &self.http, key: &key, base_url: acc.base_url.as_deref() };
+                        let ctx = Ctx {
+                            http: &self.http,
+                            key: &key,
+                            base_url: acc.base_url.as_deref(),
+                        };
                         acc.provider.search(&ctx, &req).await.map(|o| {
-                            let mut items = filter_domains(o.items, &args.include_domains, &args.exclude_domains);
+                            let mut items = filter_domains(
+                                o.items,
+                                &args.include_domains,
+                                &args.exclude_domains,
+                            );
                             items.truncate(args.max_results);
                             (items, o.remaining)
                         })
@@ -158,7 +170,10 @@ impl Pool {
 
     pub async fn fetch(&self, url: &str, max_chars: usize) -> Result<FetchOut, PoolError> {
         if let Err(e) = fetch_plain::check_url(url).await {
-            return Err(PoolError { error: e, attempts: vec![] });
+            return Err(PoolError {
+                error: e,
+                attempts: vec![],
+            });
         }
         let mut found = None;
         let attempts = self
@@ -166,8 +181,15 @@ impl Pool {
                 |a| a.provider.can_fetch(),
                 |_| 1, // One page, including Firecrawl's basic Markdown scrape.
                 |acc, key| async move {
-                    let ctx = Ctx { http: &self.http, key: &key, base_url: acc.base_url.as_deref() };
-                    acc.provider.fetch(&ctx, url).await.map(|o| (o.items, o.remaining))
+                    let ctx = Ctx {
+                        http: &self.http,
+                        key: &key,
+                        base_url: acc.base_url.as_deref(),
+                    };
+                    acc.provider
+                        .fetch(&ctx, url)
+                        .await
+                        .map(|o| (o.items, o.remaining))
                 },
                 |acc, page: Page| {
                     if page.content.trim().is_empty() {
@@ -197,7 +219,12 @@ impl Pool {
             },
         };
         page.content = truncate_chars(&page.content, max_chars);
-        Ok(FetchOut { provider, account, page, attempts })
+        Ok(FetchOut {
+            provider,
+            account,
+            page,
+            attempts,
+        })
     }
 
     /// The shared loop. `call` makes one request; `accept` keeps a good answer
@@ -217,11 +244,13 @@ impl Pool {
         let mut skip: HashSet<ProviderId> = HashSet::new();
         let order = self.order(want);
         for (acc, state) in order {
-            let mut note = |outcome| attempts.push(Attempt {
-                provider: acc.provider.name(),
-                account: acc.id.clone(),
-                outcome,
-            });
+            let mut note = |outcome| {
+                attempts.push(Attempt {
+                    provider: acc.provider.name(),
+                    account: acc.id.clone(),
+                    outcome,
+                })
+            };
             if skip.contains(&acc.provider) {
                 note(Outcome::local_skip(SkipReason::ProviderSkipped));
                 continue;
@@ -278,11 +307,18 @@ impl Pool {
                     note(failure);
                     match sig {
                         Signal::Exhausted => {
-                            let _ = self.ledger.mark_exhausted(&acc.id, &acc.quota, now, &message);
+                            let _ = self
+                                .ledger
+                                .mark_exhausted(&acc.id, &acc.quota, now, &message);
                             Step::Next
                         }
                         Signal::RateLimited(secs) => {
-                            let _ = self.ledger.mark_cooldown(&acc.id, secs.unwrap_or(60), now, &message);
+                            let _ = self.ledger.mark_cooldown(
+                                &acc.id,
+                                secs.unwrap_or(60),
+                                now,
+                                &message,
+                            );
                             Step::Next
                         }
                         Signal::AuthFailed => {
@@ -301,7 +337,10 @@ impl Pool {
                     skip.insert(acc.provider);
                 }
                 Step::Stop => {
-                    return Err(no_result(&format!("{} rejected the request", acc.provider.name()), attempts));
+                    return Err(no_result(
+                        &format!("{} rejected the request", acc.provider.name()),
+                        attempts,
+                    ));
                 }
             }
         }
@@ -318,7 +357,10 @@ impl Pool {
                 used: s.used,
                 remaining: s.remaining,
                 status: status_word(&s.status).into(),
-                until: s.until.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.to_rfc3339()),
+                until: s
+                    .until
+                    .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                    .map(|t| t.to_rfc3339()),
                 note: s.note,
             })
             .collect()
@@ -326,7 +368,10 @@ impl Pool {
 }
 
 fn no_result(msg: &str, attempts: Vec<Attempt>) -> PoolError {
-    PoolError { error: msg.to_string(), attempts }
+    PoolError {
+        error: msg.to_string(),
+        attempts,
+    }
 }
 
 fn status_word(s: &Status) -> &'static str {
@@ -350,8 +395,12 @@ fn filter_domains(hits: Vec<Hit>, include: &[String], exclude: &[String]) -> Vec
     }
     hits.into_iter()
         .filter(|h| {
-            let host = url::Url::parse(&h.url).ok().and_then(|u| u.host_str().map(str::to_string));
-            let Some(host) = host else { return include.is_empty() };
+            let host = url::Url::parse(&h.url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string));
+            let Some(host) = host else {
+                return include.is_empty();
+            };
             (include.is_empty() || include.iter().any(|d| host_matches(&host, d)))
                 && !exclude.iter().any(|d| host_matches(&host, d))
         })
@@ -378,7 +427,10 @@ mod tests {
 
     #[test]
     fn truncate_keeps_char_boundaries() {
-        assert_eq!(truncate_chars("한국어", 2), "한국\n\n[truncated at 2 characters]");
+        assert_eq!(
+            truncate_chars("한국어", 2),
+            "한국\n\n[truncated at 2 characters]"
+        );
         assert_eq!(truncate_chars("ab", 5), "ab");
     }
 }

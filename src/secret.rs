@@ -47,7 +47,10 @@ impl fmt::Debug for Secret {
 
 impl Secret {
     pub fn new(source: Source) -> Self {
-        Self { source, cache: Arc::new(Mutex::new(None)) }
+        Self {
+            source,
+            cache: Arc::new(Mutex::new(None)),
+        }
     }
 
     pub fn plain(key: impl Into<String>) -> Self {
@@ -78,7 +81,11 @@ impl Secret {
         };
         let got = got.and_then(|k| {
             let k = k.trim().to_string();
-            if k.is_empty() { Err("key source returned nothing".into()) } else { Ok(k) }
+            if k.is_empty() {
+                Err("key source returned nothing".into())
+            } else {
+                Ok(k)
+            }
         });
         *slot = Some(got.clone().map_err(|e| (e, Instant::now())));
         got
@@ -106,7 +113,11 @@ async fn run_cmd(cmd: &str) -> Result<String, String> {
         .map_err(|e| format!("key_cmd could not start: {e}"))?;
     if !out.status.success() {
         // stderr only: stdout may hold a partial secret.
-        let err: String = String::from_utf8_lossy(&out.stderr).trim().chars().take(200).collect();
+        let err: String = String::from_utf8_lossy(&out.stderr)
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
         return Err(format!("key_cmd failed ({}): {err}", out.status));
     }
     String::from_utf8(out.stdout).map_err(|_| "key_cmd printed non-UTF-8".into())
@@ -124,9 +135,14 @@ pub fn keyring_get(id: &str) -> Result<String, String> {
     if out.status.success() {
         String::from_utf8(out.stdout).map_err(|_| "keychain item is not UTF-8".into())
     } else if out.status.code() == Some(44) {
-        Err(format!("no keychain item for {id}; run: stillseek key set {id}"))
+        Err(format!(
+            "no keychain item for {id}; run: stillseek key set {id}"
+        ))
     } else {
-        Err(format!("keychain read failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
+        Err(format!(
+            "keychain read failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
     }
 }
 
@@ -149,7 +165,12 @@ pub fn keyring_set(id: &str, key: &str) -> Result<(), String> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run security: {e}"))?;
-    child.stdin.take().unwrap().write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(line.as_bytes())
+        .map_err(|e| e.to_string())?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let err = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() || !err.trim().is_empty() {
@@ -204,7 +225,9 @@ fn store_hint(e: &keyring::Error) -> String {
 pub fn keyring_get(id: &str) -> Result<String, String> {
     match entry(id)?.get_password() {
         Ok(k) => Ok(k),
-        Err(keyring::Error::NoEntry) => Err(format!("no keyring entry for {id}; run: stillseek key set {id}")),
+        Err(keyring::Error::NoEntry) => Err(format!(
+            "no keyring entry for {id}; run: stillseek key set {id}"
+        )),
         Err(e) => Err(store_hint(&e)),
     }
 }
@@ -236,9 +259,14 @@ mod tests {
 
     #[tokio::test]
     async fn failing_cmd_reports_stderr_not_stdout_and_is_remembered() {
-        let s = Secret::new(Source::Cmd("echo half-secret; echo 'vault locked' >&2; exit 3".into()));
+        let s = Secret::new(Source::Cmd(
+            "echo half-secret; echo 'vault locked' >&2; exit 3".into(),
+        ));
         let e = s.get().await.unwrap_err();
-        assert!(e.contains("vault locked") && !e.contains("half-secret"), "{e}");
+        assert!(
+            e.contains("vault locked") && !e.contains("half-secret"),
+            "{e}"
+        );
         // Second call answers from memory without running the command again.
         *s.cache.lock().await = Some(Err(("remembered".into(), Instant::now())));
         assert_eq!(s.get().await.unwrap_err(), "remembered");

@@ -12,10 +12,19 @@ pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr
         c.http
             .post(format!("{}/search", c.base(BASE)))
             .bearer_auth(c.key)
-            .json(&json!({ "query": r.query, "max_results": r.max_results, "search_depth": "basic" })),
+            .json(
+                &json!({ "query": r.query, "max_results": r.max_results, "search_depth": "basic" }),
+            ),
     )
     .await?;
-    Ok(Out::new(hits(arr(&res.json, &["results"]), "title", "url", &["content"], Some("published_date"), Some("score"))))
+    Ok(Out::new(hits(
+        arr(&res.json, &["results"]),
+        "title",
+        "url",
+        &["content"],
+        Some("published_date"),
+        Some("score"),
+    )))
 }
 
 pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
@@ -36,8 +45,14 @@ pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
 
 pub fn classify(e: &CallErr) -> Signal {
     match e {
-        CallErr::Http { status: 432 | 433, .. } => Signal::Exhausted,
-        CallErr::Http { status, retry_after, .. } => by_status(*status, *retry_after),
+        CallErr::Http {
+            status: 432 | 433, ..
+        } => Signal::Exhausted,
+        CallErr::Http {
+            status,
+            retry_after,
+            ..
+        } => by_status(*status, *retry_after),
         _ => crate::signal::default_classify(e),
     }
 }

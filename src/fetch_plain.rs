@@ -31,8 +31,12 @@ pub async fn check_url(raw: &str) -> Result<(), String> {
 pub fn is_private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
-            v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified()
-                || v.is_broadcast() || v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64 // CGNAT
+            v.is_private()
+                || v.is_loopback()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_broadcast()
+                || v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64 // CGNAT
         }
         IpAddr::V6(v) => {
             if let Some(v4) = v.to_ipv4_mapped() {
@@ -48,7 +52,10 @@ pub fn is_private(ip: IpAddr) -> bool {
 pub async fn fetch(http: &reqwest::Client, url: &str) -> Result<Page, String> {
     let res = http
         .get(url)
-        .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
+        .header(
+            "Accept",
+            "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
+        )
         .send()
         .await
         .map_err(|e| format!("network: {e}"))?;
@@ -64,17 +71,28 @@ pub async fn fetch(http: &reqwest::Client, url: &str) -> Result<Page, String> {
         .unwrap_or("")
         .to_ascii_lowercase();
     if ctype.contains("pdf") || ctype.starts_with("image/") || ctype.starts_with("video/") {
-        return Err(format!("{ctype} is not text; use a provider that extracts it"));
+        return Err(format!(
+            "{ctype} is not text; use a provider that extracts it"
+        ));
     }
     let bytes = res.bytes().await.map_err(|e| format!("network: {e}"))?;
     let bytes = &bytes[..bytes.len().min(MAX_BYTES)];
     if ctype.contains("html") || ctype.is_empty() {
         let html = String::from_utf8_lossy(bytes);
         let title = title_of(&html);
-        let text = html2text::from_read(bytes, 100).map_err(|e| format!("cannot read HTML: {e}"))?;
-        Ok(Page { url: url.into(), title, content: text })
+        let text =
+            html2text::from_read(bytes, 100).map_err(|e| format!("cannot read HTML: {e}"))?;
+        Ok(Page {
+            url: url.into(),
+            title,
+            content: text,
+        })
     } else {
-        Ok(Page { url: url.into(), title: None, content: String::from_utf8_lossy(bytes).into_owned() })
+        Ok(Page {
+            url: url.into(),
+            title: None,
+            content: String::from_utf8_lossy(bytes).into_owned(),
+        })
     }
 }
 
@@ -83,7 +101,10 @@ fn title_of(html: &str) -> Option<String> {
     let start = lower.find("<title")?;
     let open_end = lower[start..].find('>')? + start + 1;
     let close = lower[open_end..].find("</title>")? + open_end;
-    let t = html[open_end..close].split_whitespace().collect::<Vec<_>>().join(" ");
+    let t = html[open_end..close]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     (!t.is_empty()).then_some(t)
 }
 
@@ -107,7 +128,10 @@ mod tests {
 
     #[test]
     fn reads_title() {
-        assert_eq!(title_of("<html><TITLE> A  b </TITLE>").as_deref(), Some("A b"));
+        assert_eq!(
+            title_of("<html><TITLE> A  b </TITLE>").as_deref(),
+            Some("A b")
+        );
         assert_eq!(title_of("<p>none</p>"), None);
     }
 }

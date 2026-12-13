@@ -70,7 +70,8 @@ fn clamp_day(y: i32, m: u32, d: u32) -> NaiveDate {
 }
 
 fn midnight(d: NaiveDate) -> i64 {
-    Utc.from_utc_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).timestamp()
+    Utc.from_utc_datetime(&d.and_hms_opt(0, 0, 0).unwrap())
+        .timestamp()
 }
 
 impl Ledger {
@@ -145,7 +146,10 @@ impl Ledger {
         let st = load(&tx, id, quota, now)?;
         let ok = st.status == Status::Ok && st.remaining.is_none_or(|r| r >= cost);
         if ok {
-            tx.execute("UPDATE account SET used = used + ?2 WHERE id = ?1", params![id, cost as i64])?;
+            tx.execute(
+                "UPDATE account SET used = used + ?2 WHERE id = ?1",
+                params![id, cost as i64],
+            )?;
         } else if st.status == Status::Ok && st.remaining == Some(0) {
             // A positive balance can still pay for a cheaper operation.
             let (_, next) = period(quota, now);
@@ -166,7 +170,13 @@ impl Ledger {
     }
 
     /// The provider said the quota is gone. Hold the account until it refills.
-    pub fn mark_exhausted(&self, id: &str, quota: &Quota, now: DateTime<Utc>, note: &str) -> Result<()> {
+    pub fn mark_exhausted(
+        &self,
+        id: &str,
+        quota: &Quota,
+        now: DateTime<Utc>,
+        note: &str,
+    ) -> Result<()> {
         let (_, next) = period(quota, now);
         // Unlimited accounts can't be "exhausted"; a 402 there means billing trouble: pause an hour.
         let until = match quota {
@@ -179,7 +189,13 @@ impl Ledger {
 
     pub fn mark_cooldown(&self, id: &str, secs: u64, now: DateTime<Utc>, note: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        set_status(&conn, id, "cooldown", Some(now.timestamp() + secs as i64), Some(note))
+        set_status(
+            &conn,
+            id,
+            "cooldown",
+            Some(now.timestamp() + secs as i64),
+            Some(note),
+        )
     }
 
     pub fn mark_disabled(&self, id: &str, note: &str) -> Result<()> {
@@ -192,13 +208,22 @@ impl Ledger {
         if let Some(amount) = quota.amount() {
             let used = amount.saturating_sub(remaining);
             let conn = self.conn.lock().unwrap();
-            conn.execute("UPDATE account SET used = ?2 WHERE id = ?1", params![id, used as i64])?;
+            conn.execute(
+                "UPDATE account SET used = ?2 WHERE id = ?1",
+                params![id, used as i64],
+            )?;
         }
         Ok(())
     }
 }
 
-fn set_status(conn: &Connection, id: &str, status: &str, until: Option<i64>, note: Option<&str>) -> Result<()> {
+fn set_status(
+    conn: &Connection,
+    id: &str,
+    status: &str,
+    until: Option<i64>,
+    note: Option<&str>,
+) -> Result<()> {
     conn.execute(
         "UPDATE account SET status = ?2, until = ?3, note = ?4 WHERE id = ?1",
         params![id, status, until, note],
@@ -225,7 +250,8 @@ fn load(conn: &Connection, id: &str, quota: &Quota, now: DateTime<Utc>) -> Resul
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let (stored_period, mut used, mut status, mut until, mut note) = row.expect("row inserted above");
+    let (stored_period, mut used, mut status, mut until, mut note) =
+        row.expect("row inserted above");
 
     // New period: the quota refilled. Disabled (bad key) stays disabled.
     if stored_period != period_key {
@@ -278,14 +304,23 @@ mod tests {
         Utc.with_ymd_and_hms(y, m, d, 12, 0, 0).unwrap()
     }
 
-    const MONTHLY: Quota = Quota::Monthly { amount: 3, reset_day: 1 };
+    const MONTHLY: Quota = Quota::Monthly {
+        amount: 3,
+        reset_day: 1,
+    };
 
     #[test]
     fn period_handles_reset_day_and_short_months() {
-        let q = Quota::Monthly { amount: 1, reset_day: 31 };
+        let q = Quota::Monthly {
+            amount: 1,
+            reset_day: 31,
+        };
         let (key, next) = period(&q, at(2026, 2, 15));
         assert_eq!(key, "2026-01-31");
-        assert_eq!(next, Some(midnight(NaiveDate::from_ymd_opt(2026, 2, 28).unwrap())));
+        assert_eq!(
+            next,
+            Some(midnight(NaiveDate::from_ymd_opt(2026, 2, 28).unwrap()))
+        );
         let (key, _) = period(&q, at(2026, 2, 28));
         assert_eq!(key, "2026-02-28");
     }
@@ -300,7 +335,10 @@ mod tests {
         let (ok, st) = l.reserve("t:a", &MONTHLY, 1, now).unwrap();
         assert!(!ok);
         assert_eq!(st.remaining, Some(0));
-        assert_eq!(l.state("t:a", &MONTHLY, now).unwrap().status, Status::Exhausted);
+        assert_eq!(
+            l.state("t:a", &MONTHLY, now).unwrap().status,
+            Status::Exhausted
+        );
         let next = l.state("t:a", &MONTHLY, at(2027, 1, 2)).unwrap();
         assert_eq!((next.status, next.used), (Status::Ok, 0));
     }
@@ -350,7 +388,10 @@ mod tests {
 
         l.state("t:b", &MONTHLY, now).unwrap();
         l.mark_disabled("t:b", "401").unwrap();
-        assert_eq!(l.state("t:b", &MONTHLY, at(2027, 2, 1)).unwrap().status, Status::Disabled);
+        assert_eq!(
+            l.state("t:b", &MONTHLY, at(2027, 2, 1)).unwrap().status,
+            Status::Disabled
+        );
     }
 
     #[test]
@@ -364,11 +405,16 @@ mod tests {
                 let p = path.clone();
                 std::thread::spawn(move || {
                     let l = Ledger::open(&p).unwrap();
-                    (0..10).filter(|_| l.reserve("s:x", &q, 1, now).unwrap().0).count()
+                    (0..10)
+                        .filter(|_| l.reserve("s:x", &q, 1, now).unwrap().0)
+                        .count()
                 })
             })
             .collect();
         let spent: usize = handles.into_iter().map(|h| h.join().unwrap()).sum();
-        assert_eq!(spent, 50, "exactly the quota, never more, across connections");
+        assert_eq!(
+            spent, 50,
+            "exactly the quota, never more, across connections"
+        );
     }
 }

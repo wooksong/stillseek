@@ -8,24 +8,38 @@ use serde_json::json;
 const BASE: &str = "https://api.keenable.ai";
 
 fn remaining(v: &Value) -> Option<u64> {
-    v.get("usage")?.get("credits_remaining")?.as_f64().map(|x| x.max(0.0) as u64)
+    v.get("usage")?
+        .get("credits_remaining")?
+        .as_f64()
+        .map(|x| x.max(0.0) as u64)
 }
 
 pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr> {
     let res = send(
-        c.http.post(format!("{}/v1/search", c.base(BASE))).header("X-API-Key", c.key)
+        c.http
+            .post(format!("{}/v1/search", c.base(BASE)))
+            .header("X-API-Key", c.key)
             .json(&json!({ "query": r.query, "max_results": r.max_results })),
     )
     .await?;
     Ok(Out {
-        items: hits(arr(&res.json, &["results"]), "title", "url", &["snippet"], Some("published_at"), None),
+        items: hits(
+            arr(&res.json, &["results"]),
+            "title",
+            "url",
+            &["snippet"],
+            Some("published_at"),
+            None,
+        ),
         remaining: remaining(&res.json),
     })
 }
 
 pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
     let res = send(
-        c.http.post(format!("{}/v1/fetch", c.base(BASE))).header("X-API-Key", c.key)
+        c.http
+            .post(format!("{}/v1/fetch", c.base(BASE)))
+            .header("X-API-Key", c.key)
             .json(&json!({ "urls": [url] })),
     )
     .await?;
@@ -33,11 +47,17 @@ pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
     if let Some(err) = first.and_then(|v| v.get("error")) {
         // Per-URL failure comes back as HTTP 200.
         let status = err.get("status").and_then(Value::as_u64).unwrap_or(502) as u16;
-        return Err(CallErr::Http { status, retry_after: None, body: err.to_string() });
+        return Err(CallErr::Http {
+            status,
+            retry_after: None,
+            body: err.to_string(),
+        });
     }
     Ok(Out {
         items: Page {
-            url: first.and_then(|v| opt(v, &["url"])).unwrap_or_else(|| url.into()),
+            url: first
+                .and_then(|v| opt(v, &["url"]))
+                .unwrap_or_else(|| url.into()),
             title: first.and_then(|v| opt(v, &["title"])),
             content: first.map(|v| s(v, &["content"])).unwrap_or_default(),
         },
@@ -46,7 +66,12 @@ pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
 }
 
 pub fn classify(e: &CallErr) -> Signal {
-    let CallErr::Http { status, retry_after, body } = e else {
+    let CallErr::Http {
+        status,
+        retry_after,
+        body,
+    } = e
+    else {
         return crate::signal::default_classify(e);
     };
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -55,7 +80,9 @@ pub fn classify(e: &CallErr) -> Signal {
         (_, "billing_error") | (402, _) => Signal::Exhausted,
         (_, "authentication_error") => Signal::AuthFailed,
         (429, _) if code == "public_domain_requires_api_key" => Signal::ClientError,
-        (429, _) => Signal::RateLimited(retry_after.or_else(|| v.get("retry_after_seconds").and_then(Value::as_u64))),
+        (429, _) => Signal::RateLimited(
+            retry_after.or_else(|| v.get("retry_after_seconds").and_then(Value::as_u64)),
+        ),
         (422, _) if code == "search_failed_upstream" => Signal::Transient,
         _ => by_status(*status, *retry_after),
     }

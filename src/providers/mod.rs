@@ -156,7 +156,10 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     /// The account's base_url override (tests, proxies), else the default.
     pub fn base(&self, default: &str) -> String {
-        self.base_url.unwrap_or(default).trim_end_matches('/').to_string()
+        self.base_url
+            .unwrap_or(default)
+            .trim_end_matches('/')
+            .to_string()
     }
 }
 
@@ -205,7 +208,11 @@ pub struct Resp {
 }
 
 fn transport_error(e: reqwest::Error) -> CallErr {
-    if e.is_timeout() { CallErr::Timeout } else { CallErr::Transport(e.without_url().to_string()) }
+    if e.is_timeout() {
+        CallErr::Timeout
+    } else {
+        CallErr::Transport(e.without_url().to_string())
+    }
 }
 
 /// Send a request; non-2xx becomes `CallErr::Http` with the body kept for classify.
@@ -219,7 +226,15 @@ pub async fn send(rb: reqwest::RequestBuilder) -> Result<Resp, CallErr> {
         .and_then(|v| v.trim().parse::<u64>().ok())
         // Brave sends no Retry-After; the first X-RateLimit-Reset value is the wait.
         .or_else(|| {
-            headers.get("x-ratelimit-reset")?.to_str().ok()?.split(',').next()?.trim().parse().ok()
+            headers
+                .get("x-ratelimit-reset")?
+                .to_str()
+                .ok()?
+                .split(',')
+                .next()?
+                .trim()
+                .parse()
+                .ok()
         });
     let body = r.text().await.map_err(transport_error)?;
     if !(200..300).contains(&status) {
@@ -264,7 +279,14 @@ pub fn arr<'a>(v: &'a Value, path: &[&str]) -> &'a [Value] {
 }
 
 /// Build hits from an array, dropping entries without a URL.
-pub fn hits(items: &[Value], title: &str, url: &str, snippet: &[&str], date: Option<&str>, score: Option<&str>) -> Vec<Hit> {
+pub fn hits(
+    items: &[Value],
+    title: &str,
+    url: &str,
+    snippet: &[&str],
+    date: Option<&str>,
+    score: Option<&str>,
+) -> Vec<Hit> {
     items
         .iter()
         .filter_map(|it| {
@@ -272,7 +294,10 @@ pub fn hits(items: &[Value], title: &str, url: &str, snippet: &[&str], date: Opt
             Some(Hit {
                 title: s(it, &[title]),
                 url,
-                snippet: snippet.iter().find_map(|k| opt(it, &[k])).unwrap_or_default(),
+                snippet: snippet
+                    .iter()
+                    .find_map(|k| opt(it, &[k]))
+                    .unwrap_or_default(),
                 published: date.and_then(|d| opt(it, &[d])),
                 score: score.and_then(|k| it.get(k)).and_then(Value::as_f64),
             })

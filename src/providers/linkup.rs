@@ -14,15 +14,28 @@ pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr
     )
     .await;
     let res = match sent {
-        Err(CallErr::Http { status: 400, body, .. }) if body.to_ascii_lowercase().contains("no result") => {
+        Err(CallErr::Http {
+            status: 400, body, ..
+        }) if body.to_ascii_lowercase().contains("no result") => {
             return Ok(Out::new(vec![]));
         }
         other => other?,
     };
     let text_only: Vec<Value> = arr(&res.json, &["results"])
         .iter()
-        .filter(|v| v.get("type").and_then(Value::as_str).is_none_or(|t| t == "text"))
+        .filter(|v| {
+            v.get("type")
+                .and_then(Value::as_str)
+                .is_none_or(|t| t == "text")
+        })
         .cloned()
         .collect();
-    Ok(Out::new(hits(&text_only, "name", "url", &["content"], Some("publishedAt"), None)))
+    Ok(Out::new(hits(
+        &text_only,
+        "name",
+        "url",
+        &["content"],
+        Some("publishedAt"),
+        None,
+    )))
 }

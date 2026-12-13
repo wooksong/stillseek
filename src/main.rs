@@ -100,7 +100,8 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("STILLSEEK_LOG").unwrap_or_else(|_| "warn".into()),
+            tracing_subscriber::EnvFilter::try_from_env("STILLSEEK_LOG")
+                .unwrap_or_else(|_| "warn".into()),
         )
         .init();
 
@@ -115,34 +116,80 @@ async fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Serve => {
             use rmcp::ServiceExt;
-            let running = mcp::Server::new(pool).serve(rmcp::transport::stdio()).await?;
+            let running = mcp::Server::new(pool)
+                .serve(rmcp::transport::stdio())
+                .await?;
             running.waiting().await?;
         }
-        Cmd::Search { query, max, provider, include_domains, exclude_domains, output } => {
-            let Output { json, verbose, quiet } = output;
-            let provider = provider.map(|p| p.parse()).transpose().map_err(anyhow::Error::msg)?;
-            let args = SearchArgs { query, max_results: max.clamp(1, 10), include_domains, exclude_domains, provider };
+        Cmd::Search {
+            query,
+            max,
+            provider,
+            include_domains,
+            exclude_domains,
+            output,
+        } => {
+            let Output {
+                json,
+                verbose,
+                quiet,
+            } = output;
+            let provider = provider
+                .map(|p| p.parse())
+                .transpose()
+                .map_err(anyhow::Error::msg)?;
+            let args = SearchArgs {
+                query,
+                max_results: max.clamp(1, 10),
+                include_domains,
+                exclude_domains,
+                provider,
+            };
             match pool.search(&args).await {
                 Ok(out) if json => println!("{}", serde_json::to_string_pretty(&out)?),
                 Ok(out) => {
                     if !quiet {
-                        println!("via {} ({}){}", out.provider, out.account, trace::route(&out.attempts, verbose));
+                        println!(
+                            "via {} ({}){}",
+                            out.provider,
+                            out.account,
+                            trace::route(&out.attempts, verbose)
+                        );
                     }
                     for (i, h) in out.results.iter().enumerate() {
-                        println!("{}. {}\n   {}\n   {}", i + 1, h.title, h.url, h.snippet.replace('\n', " "));
+                        println!(
+                            "{}. {}\n   {}\n   {}",
+                            i + 1,
+                            h.title,
+                            h.url,
+                            h.snippet.replace('\n', " ")
+                        );
                     }
                 }
                 Err(e) => return exit_err(e, json),
             }
         }
-        Cmd::Fetch { url, max_chars, output: Output { json, verbose, quiet } } => match pool.fetch(&url, max_chars).await {
+        Cmd::Fetch {
+            url,
+            max_chars,
+            output:
+                Output {
+                    json,
+                    verbose,
+                    quiet,
+                },
+        } => match pool.fetch(&url, max_chars).await {
             Ok(out) if json => println!("{}", serde_json::to_string_pretty(&out)?),
             Ok(out) => {
                 if !quiet {
                     if let Some(title) = &out.page.title {
                         println!("# {title}");
                     }
-                    println!("via {}{}\n", out.account, trace::route(&out.attempts, verbose));
+                    println!(
+                        "via {}{}\n",
+                        out.account,
+                        trace::route(&out.attempts, verbose)
+                    );
                 }
                 println!("{}", out.page.content);
             }
@@ -155,9 +202,15 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else {
                 for r in rows {
-                    let left = r.remaining.map(|x| x.to_string()).unwrap_or_else(|| "∞".into());
+                    let left = r
+                        .remaining
+                        .map(|x| x.to_string())
+                        .unwrap_or_else(|| "∞".into());
                     let until = r.until.map(|u| format!(" until {u}")).unwrap_or_default();
-                    println!("tier {}  {:<24} left {:>7}  {}{}", r.tier, r.account, left, r.status, until);
+                    println!(
+                        "tier {}  {:<24} left {:>7}  {}{}",
+                        r.tier, r.account, left, r.status, until
+                    );
                 }
             }
         }

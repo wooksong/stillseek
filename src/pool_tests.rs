@@ -13,7 +13,11 @@ fn pool(cfg: &str) -> Pool {
 }
 
 fn args(q: &str) -> SearchArgs {
-    SearchArgs { query: q.into(), max_results: 5, ..Default::default() }
+    SearchArgs {
+        query: q.into(),
+        max_results: 5,
+        ..Default::default()
+    }
 }
 
 fn tavily_hits() -> serde_json::Value {
@@ -58,12 +62,20 @@ fn cfg_two_tavily_and_searxng(t: &str, sx: &str) -> String {
 async fn exhausted_key_moves_to_next_account_of_same_provider() {
     let t = MockServer::start().await;
     let sx = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/search")).and(header("authorization", "Bearer ka"))
-        .respond_with(ResponseTemplate::new(432).set_body_json(json!({"detail": {"error": "plan limit"}})))
-        .mount(&t).await;
-    Mock::given(method("POST")).and(path("/search")).and(header("authorization", "Bearer kb"))
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .and(header("authorization", "Bearer ka"))
+        .respond_with(
+            ResponseTemplate::new(432).set_body_json(json!({"detail": {"error": "plan limit"}})),
+        )
+        .mount(&t)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .and(header("authorization", "Bearer kb"))
         .respond_with(ResponseTemplate::new(200).set_body_json(tavily_hits()))
-        .mount(&t).await;
+        .mount(&t)
+        .await;
     let p = pool(&cfg_two_tavily_and_searxng(&t.uri(), &sx.uri()));
 
     let out = p.search(&args("rust")).await.unwrap();
@@ -71,10 +83,13 @@ async fn exhausted_key_moves_to_next_account_of_same_provider() {
     assert_eq!(out.results[0].url, "https://www.rust-lang.org/");
     // a is tried first: more quota left (1000 vs 10), same tier.
     assert_eq!(out.attempts[0].account, "tavily:a");
-    assert_eq!(json!(out.attempts[0]), json!({
-        "provider": "tavily", "account": "tavily:a", "outcome": "failed",
-        "reason": "quota_exhausted", "source": "provider_response", "http_status": 432
-    }));
+    assert_eq!(
+        json!(out.attempts[0]),
+        json!({
+            "provider": "tavily", "account": "tavily:a", "outcome": "failed",
+            "reason": "quota_exhausted", "source": "provider_response", "http_status": 432
+        })
+    );
 
     let a = &p.accounts[0];
     let st = p.ledger.state(&a.id, &a.quota, Utc::now()).unwrap();
@@ -95,10 +110,12 @@ async fn exhausted_key_moves_to_next_account_of_same_provider() {
 async fn empty_results_skip_the_whole_provider() {
     let t = MockServer::start().await;
     let sx = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/search"))
+    Mock::given(method("POST"))
+        .and(path("/search"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []})))
         .expect(1) // tavily:b must not be asked the same question
-        .mount(&t).await;
+        .mount(&t)
+        .await;
     searxng_ok(&sx).await;
     let p = pool(&cfg_two_tavily_and_searxng(&t.uri(), &sx.uri()));
 
@@ -114,12 +131,18 @@ async fn empty_results_skip_the_whole_provider() {
 async fn server_error_skips_provider_and_rate_limit_cools_account() {
     let t = MockServer::start().await;
     let sx = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/search")).and(header("authorization", "Bearer ka"))
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .and(header("authorization", "Bearer ka"))
         .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "120"))
-        .mount(&t).await;
-    Mock::given(method("POST")).and(path("/search")).and(header("authorization", "Bearer kb"))
+        .mount(&t)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .and(header("authorization", "Bearer kb"))
         .respond_with(ResponseTemplate::new(503))
-        .mount(&t).await;
+        .mount(&t)
+        .await;
     searxng_ok(&sx).await;
     let p = pool(&cfg_two_tavily_and_searxng(&t.uri(), &sx.uri()));
 
@@ -140,48 +163,72 @@ async fn server_error_skips_provider_and_rate_limit_cools_account() {
 async fn bad_request_stops_and_bad_key_disables() {
     let t = MockServer::start().await;
     let sx = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/search")).and(header("authorization", "Bearer ka"))
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .and(header("authorization", "Bearer ka"))
         .respond_with(ResponseTemplate::new(401))
-        .mount(&t).await;
-    Mock::given(method("POST")).and(path("/search")).and(header("authorization", "Bearer kb"))
+        .mount(&t)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .and(header("authorization", "Bearer kb"))
         .respond_with(ResponseTemplate::new(400).set_body_string("query too long"))
-        .mount(&t).await;
+        .mount(&t)
+        .await;
     searxng_ok(&sx).await;
     let p = pool(&cfg_two_tavily_and_searxng(&t.uri(), &sx.uri()));
 
     let err = p.search(&args("q")).await.unwrap_err();
     assert_eq!(json!(err.attempts[1])["http_status"], 400);
     assert_eq!(json!(err.attempts[1])["reason"], "request_rejected");
-    assert!(!json!(err).to_string().contains("query too long"), "no raw provider body");
-    assert_eq!(sx.received_requests().await.unwrap().len(), 0, "stop means stop");
+    assert!(
+        !json!(err).to_string().contains("query too long"),
+        "no raw provider body"
+    );
+    assert_eq!(
+        sx.received_requests().await.unwrap().len(),
+        0,
+        "stop means stop"
+    );
     let a = &p.accounts[0];
-    assert_eq!(p.ledger.state(&a.id, &a.quota, Utc::now()).unwrap().status, Status::Disabled);
+    assert_eq!(
+        p.ledger.state(&a.id, &a.quota, Utc::now()).unwrap().status,
+        Status::Disabled
+    );
 }
 
 #[tokio::test]
 async fn one_firecrawl_credit_skips_search_but_still_allows_fetch() {
     let server = MockServer::start().await;
-    let p = pool(&format!(r#"
+    let p = pool(&format!(
+        r#"
         [[account]]
         provider = "firecrawl"
         key = "unused"
         base_url = "{}"
         quota = {{ kind = "once", amount = 1 }}
-    "#, server.uri()));
+    "#,
+        server.uri()
+    ));
     let err = p.search(&args("rust")).await.unwrap_err();
-    assert_eq!(json!(err.attempts[0]), json!({
-        "provider": "firecrawl", "account": "firecrawl:default", "outcome": "skipped",
-        "reason": "insufficient_credits", "required": 2, "remaining": 1, "source": "local_estimate"
-    }));
+    assert_eq!(
+        json!(err.attempts[0]),
+        json!({
+            "provider": "firecrawl", "account": "firecrawl:default", "outcome": "skipped",
+            "reason": "insufficient_credits", "required": 2, "remaining": 1, "source": "local_estimate"
+        })
+    );
     assert!(server.received_requests().await.unwrap().is_empty());
     assert_eq!(p.status()[0].status, "ok");
 
-    Mock::given(method("POST")).and(path("/v2/scrape"))
+    Mock::given(method("POST"))
+        .and(path("/v2/scrape"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "success": true, "data": {"markdown": "single page"}
         })))
         .expect(1)
-        .mount(&server).await;
+        .mount(&server)
+        .await;
     let out = p.fetch("https://192.0.2.1/", 100).await.unwrap();
     assert_eq!(out.provider, "firecrawl");
     assert_eq!(out.page.content, "single page");
@@ -192,16 +239,21 @@ async fn one_firecrawl_credit_skips_search_but_still_allows_fetch() {
 async fn domain_filter_and_provider_pin() {
     let t = MockServer::start().await;
     let sx = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/search"))
+    Mock::given(method("POST"))
+        .and(path("/search"))
         .respond_with(ResponseTemplate::new(200).set_body_json(tavily_hits()))
-        .mount(&t).await;
+        .mount(&t)
+        .await;
     searxng_ok(&sx).await;
     let p = pool(&cfg_two_tavily_and_searxng(&t.uri(), &sx.uri()));
 
     let mut a = args("q");
     a.include_domains = vec!["example.org".into()];
     let out = p.search(&a).await.unwrap();
-    assert_eq!(out.provider, "searxng", "tavily's hit is filtered out, so it counts as empty");
+    assert_eq!(
+        out.provider, "searxng",
+        "tavily's hit is filtered out, so it counts as empty"
+    );
 
     let mut a = args("q");
     a.provider = Some(crate::providers::ProviderId::Searxng);

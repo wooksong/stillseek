@@ -14,13 +14,26 @@ pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr
     let items = arr(&res.json, &["results"])
         .iter()
         .filter_map(|it| {
-            let snippet = it.get("highlights").and_then(Value::as_array)
-                .map(|h| h.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" … "))
+            let snippet = it
+                .get("highlights")
+                .and_then(Value::as_array)
+                .map(|h| {
+                    h.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" … ")
+                })
                 .filter(|x| !x.is_empty())
                 .or_else(|| opt(it, &["summary"]))
                 .or_else(|| opt(it, &["text"]).map(|t| t.chars().take(300).collect()))
                 .unwrap_or_default();
-            Some(Hit { title: s(it, &["title"]), url: opt(it, &["url"])?, snippet, published: opt(it, &["publishedDate"]), score: None })
+            Some(Hit {
+                title: s(it, &["title"]),
+                url: opt(it, &["url"])?,
+                snippet,
+                published: opt(it, &["publishedDate"]),
+                score: None,
+            })
         })
         .collect();
     Ok(Out::new(items))
@@ -28,7 +41,9 @@ pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr
 
 pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
     let res = send(
-        c.http.post(format!("{}/contents", c.base(BASE))).header("x-api-key", c.key)
+        c.http
+            .post(format!("{}/contents", c.base(BASE)))
+            .header("x-api-key", c.key)
             .json(&json!({ "urls": [url], "text": true })),
     )
     .await?;

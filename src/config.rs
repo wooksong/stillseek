@@ -96,7 +96,9 @@ pub fn default_db_path() -> PathBuf {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn load(path: &Path) -> Result<Vec<Account>> {
@@ -129,7 +131,9 @@ pub fn parse(text: &str) -> Result<Vec<Account>> {
         let keys = resolve_keys(&cfg, &id)?;
         if provider.needs_key() && keys.is_empty() {
             // A missing env var is common (key not exported in this shell). Skip, don't fail.
-            tracing::warn!("{id}: no key found (key, key_env, keys_env, key_from or key_cmd), account skipped");
+            tracing::warn!(
+                "{id}: no key found (key, key_env, keys_env, key_from or key_cmd), account skipped"
+            );
             continue;
         }
         if provider == ProviderId::Searxng && cfg.base_url.is_none() {
@@ -168,7 +172,9 @@ fn resolve_keys(cfg: &AccountCfg, id: &str) -> Result<Vec<Secret>> {
     match cfg.key_from.as_deref() {
         None => {}
         Some("keyring") => keys.push(Secret::new(Source::Keyring(id.to_string()))),
-        Some(other) => bail!("{id}: key_from = \"{other}\" is not known; the only value is \"keyring\""),
+        Some(other) => {
+            bail!("{id}: key_from = \"{other}\" is not known; the only value is \"keyring\"")
+        }
     }
     if let Some(cmd) = &cfg.key_cmd {
         keys.push(Secret::new(Source::Cmd(cmd.clone())));

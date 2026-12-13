@@ -62,6 +62,8 @@ pub fn default_classify(e: &CallErr) -> Signal {
             retry_after,
             ..
         } => by_status(*status, *retry_after),
-        CallErr::Timeout | CallErr::Transport(_) | CallErr::Decode(_) | CallErr::Unsupported => Signal::Transient,
+        CallErr::Timeout | CallErr::Transport(_) | CallErr::Decode(_) | CallErr::Unsupported => {
+            Signal::Transient
+        }
     }
 }

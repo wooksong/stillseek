@@ -11,28 +11,54 @@ const BASE: &str = "https://api.search.brave.com";
 /// only when the plan has a monthly limit (second value of X-RateLimit-Limit > 0).
 fn monthly_remaining(h: &HeaderMap) -> Option<u64> {
     let second = |name: &str| -> Option<u64> {
-        h.get(name)?.to_str().ok()?.split(',').nth(1)?.trim().parse().ok()
+        h.get(name)?
+            .to_str()
+            .ok()?
+            .split(',')
+            .nth(1)?
+            .trim()
+            .parse()
+            .ok()
     };
-    (second("x-ratelimit-limit")? > 0).then(|| second("x-ratelimit-remaining")).flatten()
+    (second("x-ratelimit-limit")? > 0)
+        .then(|| second("x-ratelimit-remaining"))
+        .flatten()
 }
 
 pub async fn search(c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr> {
     let count = r.max_results.to_string();
     let res = send(
-        c.http.get(format!("{}/res/v1/web/search", c.base(BASE)))
+        c.http
+            .get(format!("{}/res/v1/web/search", c.base(BASE)))
             .header("X-Subscription-Token", c.key)
             .header("Accept", "application/json")
-            .query(&[("q", r.query.as_str()), ("count", count.as_str()), ("text_decorations", "false")]),
+            .query(&[
+                ("q", r.query.as_str()),
+                ("count", count.as_str()),
+                ("text_decorations", "false"),
+            ]),
     )
     .await?;
     Ok(Out {
-        items: hits(arr(&res.json, &["web", "results"]), "title", "url", &["description"], Some("page_age"), None),
+        items: hits(
+            arr(&res.json, &["web", "results"]),
+            "title",
+            "url",
+            &["description"],
+            Some("page_age"),
+            None,
+        ),
         remaining: monthly_remaining(&res.headers),
     })
 }
 
 pub fn classify(e: &CallErr) -> Signal {
-    let CallErr::Http { status, retry_after, body } = e else {
+    let CallErr::Http {
+        status,
+        retry_after,
+        body,
+    } = e
+    else {
         return crate::signal::default_classify(e);
     };
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
