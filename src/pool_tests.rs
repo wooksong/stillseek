@@ -1,8 +1,9 @@
 //! Failover tests against mock provider servers (wiremock).
 
 use crate::config::parse;
+use crate::input::SearchArgs;
 use crate::ledger::{Ledger, Status};
-use crate::pool::{Pool, SearchArgs};
+use crate::pool::Pool;
 use chrono::Utc;
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
@@ -15,7 +16,6 @@ fn pool(cfg: &str) -> Pool {
 fn args(q: &str) -> SearchArgs {
     SearchArgs {
         query: q.into(),
-        max_results: 5,
         ..Default::default()
     }
 }
@@ -248,7 +248,7 @@ async fn domain_filter_and_provider_pin() {
     let p = pool(&cfg_two_tavily_and_searxng(&t.uri(), &sx.uri()));
 
     let mut a = args("q");
-    a.include_domains = vec!["example.org".into()];
+    a.include_domains = Some(vec!["example.org".into()]);
     let out = p.search(&a).await.unwrap();
     assert_eq!(
         out.provider, "searxng",
@@ -256,7 +256,7 @@ async fn domain_filter_and_provider_pin() {
     );
 
     let mut a = args("q");
-    a.provider = Some(crate::providers::ProviderId::Searxng);
+    a.provider = Some("searxng".into());
     let out = p.search(&a).await.unwrap();
     assert_eq!(out.attempts.len(), 1);
 }

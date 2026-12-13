@@ -1,7 +1,7 @@
 //! The MCP face: three tools over stdio.
 
-use crate::pool::{Pool, PoolError, SearchArgs};
-use crate::providers::ProviderId;
+use crate::input::SearchArgs;
+use crate::pool::{Pool, PoolError};
 use crate::trace::route;
 use rmcp::{
     ErrorData as McpError, ServerHandler,
@@ -19,20 +19,6 @@ pub struct Server {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct WebSearch {
-    /// What to search for.
-    pub query: String,
-    /// Results to return, 1 to 10. Default 5.
-    pub max_results: Option<usize>,
-    /// Keep only results from these domains (subdomains included).
-    pub include_domains: Option<Vec<String>>,
-    /// Drop results from these domains.
-    pub exclude_domains: Option<Vec<String>>,
-    /// Use only this provider, e.g. "exa". Normally leave empty.
-    pub provider: Option<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct WebFetch {
     /// Public http(s) URL to read.
     pub url: String,
@@ -46,12 +32,8 @@ fn success(text: String, data: serde_json::Value) -> CallToolResult {
     result
 }
 
-fn fail(s: String) -> CallToolResult {
-    CallToolResult::error(vec![ContentBlock::text(s)])
-}
-
 fn pool_error(error: PoolError) -> CallToolResult {
-    let mut result = fail(error.to_string());
+    let mut result = CallToolResult::error(vec![ContentBlock::text(error.to_string())]);
     result.structured_content = Some(serde_json::json!(error));
     result
 }
@@ -72,22 +54,8 @@ impl Server {
     )]
     async fn web_search(
         &self,
-        Parameters(a): Parameters<WebSearch>,
+        Parameters(args): Parameters<SearchArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let provider = match a.provider.as_deref().filter(|p| !p.is_empty()) {
-            Some(p) => match p.parse::<ProviderId>() {
-                Ok(id) => Some(id),
-                Err(e) => return Ok(fail(e)),
-            },
-            None => None,
-        };
-        let args = SearchArgs {
-            query: a.query,
-            max_results: a.max_results.unwrap_or(5).clamp(1, 10),
-            include_domains: a.include_domains.unwrap_or_default(),
-            exclude_domains: a.exclude_domains.unwrap_or_default(),
-            provider,
-        };
         Ok(match self.pool.search(&args).await {
             Ok(out) => {
                 let count = out.results.len();

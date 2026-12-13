@@ -1,5 +1,6 @@
 mod config;
 mod fetch_plain;
+mod input;
 mod ledger;
 mod mcp;
 mod pool;
@@ -14,7 +15,8 @@ mod trace;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use pool::{Pool, SearchArgs};
+use input::SearchArgs;
+use pool::Pool;
 use std::path::PathBuf;
 
 /// Spread web searches over many search APIs and keys, by remaining quota.
@@ -50,15 +52,8 @@ enum Cmd {
     Serve,
     /// Search once and print the results.
     Search {
-        query: String,
-        #[arg(short = 'n', long, default_value_t = 5)]
-        max: usize,
-        #[arg(long)]
-        provider: Option<String>,
-        #[arg(long = "include")]
-        include_domains: Vec<String>,
-        #[arg(long = "exclude")]
-        exclude_domains: Vec<String>,
+        #[command(flatten)]
+        args: SearchArgs,
         #[command(flatten)]
         output: Output,
     },
@@ -121,30 +116,12 @@ async fn main() -> Result<()> {
                 .await?;
             running.waiting().await?;
         }
-        Cmd::Search {
-            query,
-            max,
-            provider,
-            include_domains,
-            exclude_domains,
-            output,
-        } => {
+        Cmd::Search { args, output } => {
             let Output {
                 json,
                 verbose,
                 quiet,
             } = output;
-            let provider = provider
-                .map(|p| p.parse())
-                .transpose()
-                .map_err(anyhow::Error::msg)?;
-            let args = SearchArgs {
-                query,
-                max_results: max.clamp(1, 10),
-                include_domains,
-                exclude_domains,
-                provider,
-            };
             match pool.search(&args).await {
                 Ok(out) if json => println!("{}", serde_json::to_string_pretty(&out)?),
                 Ok(out) => {

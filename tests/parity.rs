@@ -117,6 +117,24 @@ async fn preflight_errors_are_structured_and_have_no_attempts() {
             "no_account",
         ),
         (
+            vec!["search", "   "],
+            "web_search",
+            json!({"query":"   "}),
+            "invalid_input",
+        ),
+        (
+            vec!["search", "wal", "--provider", "unknown"],
+            "web_search",
+            json!({"query":"wal","provider":"unknown"}),
+            "invalid_input",
+        ),
+        (
+            vec!["search", "wal", "--provider", ""],
+            "web_search",
+            json!({"query":"wal","provider":""}),
+            "invalid_input",
+        ),
+        (
             vec!["fetch", "file:///tmp"],
             "web_fetch",
             json!({"url":"file:///tmp"}),
@@ -133,4 +151,76 @@ async fn preflight_errors_are_structured_and_have_no_attempts() {
         );
     }
     client.close().await;
+}
+
+#[tokio::test]
+async fn search_limits_and_filters_match() {
+    let server = MockServer::start().await;
+    let hits: Vec<_> = (0..12)
+        .map(|i| {
+            json!({
+                "url":format!("https://site{i}.example.org/"),"title":"SQLite","content":"WAL"
+            })
+        })
+        .collect();
+    Mock::given(path("/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results":hits})))
+        .mount(&server)
+        .await;
+    let cli = Fixture::new(&tavily(&server));
+    let mcp = Fixture::new(&tavily(&server));
+    let mut client = mcp.mcp().await;
+    for (input, expected) in [
+        (None, 5),
+        (Some("0"), 1),
+        (Some("1"), 1),
+        (Some("10"), 10),
+        (Some("11"), 10),
+    ] {
+        let mut args = vec!["search", "wal"];
+        let mut params = json!({"query":"wal"});
+        if let Some(n) = input {
+            args.extend(["-n", n]);
+            params["max_results"] = json!(n.parse::<usize>().unwrap());
+        }
+        let search = cli.cli(&args, true).await;
+        assert_eq!(search["results"].as_array().unwrap().len(), expected);
+        assert_eq!(
+            client.call("web_search", params, true).await["structuredContent"],
+            search
+        );
+    }
+    let filtered = cli
+        .cli(
+            &[
+                "search",
+                "wal",
+                "--include",
+                "example.org",
+                "--exclude",
+                "site0.example.org",
+                "--provider",
+                "Tavily",
+            ],
+            true,
+        )
+        .await;
+    assert_eq!(filtered["results"][0]["url"], "https://site1.example.org/");
+    let result = client.call("web_search",json!({
+        "query":"wal","include_domains":["example.org"],"exclude_domains":["site0.example.org"],"provider":"Tavily"
+    }),true).await;
+    assert_eq!(result["structuredContent"], filtered);
+    client.close().await;
+    let limits: Vec<_> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            r.body_json::<Value>().unwrap()["max_results"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(limits, [5, 5, 1, 1, 1, 1, 10, 10, 10, 10, 10, 10]);
 }

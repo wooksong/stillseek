@@ -2,6 +2,7 @@
 
 use crate::config::Account;
 use crate::fetch_plain;
+use crate::input::SearchArgs;
 use crate::ledger::{Ledger, State, Status};
 use crate::providers::{Ctx, Hit, Page, ProviderId, SearchReq};
 use crate::signal::{CallErr, Signal};
@@ -75,15 +76,6 @@ impl std::fmt::Display for PoolError {
     }
 }
 
-#[derive(Debug, Default, Clone)]
-pub struct SearchArgs {
-    pub query: String,
-    pub max_results: usize,
-    pub include_domains: Vec<String>,
-    pub exclude_domains: Vec<String>,
-    pub provider: Option<ProviderId>,
-}
-
 #[derive(Debug, Serialize)]
 pub struct AccountStatus {
     pub account: String,
@@ -136,11 +128,26 @@ impl Pool {
     }
 
     pub async fn search(&self, args: &SearchArgs) -> Result<SearchOut, PoolError> {
+        if args.query.trim().is_empty() {
+            return Err(PoolError::new(
+                ErrorCode::InvalidInput,
+                "query cannot be blank",
+            ));
+        }
+        let provider = args
+            .provider
+            .as_deref()
+            .map(str::parse::<ProviderId>)
+            .transpose()
+            .map_err(|_| PoolError::new(ErrorCode::InvalidInput, "unknown search provider"))?;
+        let include = args.include_domains.as_deref().unwrap_or_default();
+        let exclude = args.exclude_domains.as_deref().unwrap_or_default();
+        let max = args.max_results.unwrap_or(5).clamp(1, 10);
         let req = SearchReq {
             query: args.query.clone(),
             // Ask for a few more when filtering, so the filter has something to keep.
-            max_results: if args.include_domains.is_empty() && args.exclude_domains.is_empty() {
-                args.max_results
+            max_results: if include.is_empty() && exclude.is_empty() {
+                max
             } else {
                 10
             },
@@ -148,7 +155,7 @@ impl Pool {
         let mut found = None;
         let attempts = self
             .run(
-                |a| args.provider.is_none_or(|p| p == a.provider),
+                |a| provider.is_none_or(|p| p == a.provider),
                 ProviderId::search_cost,
                 |acc, key| {
                     let req = req.clone();
@@ -159,12 +166,8 @@ impl Pool {
                             base_url: acc.base_url.as_deref(),
                         };
                         acc.provider.search(&ctx, &req).await.map(|o| {
-                            let mut items = filter_domains(
-                                o.items,
-                                &args.include_domains,
-                                &args.exclude_domains,
-                            );
-                            items.truncate(args.max_results);
+                            let mut items = filter_domains(o.items, include, exclude);
+                            items.truncate(max);
                             (items, o.remaining)
                         })
                     }
