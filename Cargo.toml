@@ -1,0 +1,34 @@
+[package]
+name = "stillseek"
+description = "Quota-aware web search with provider failover for the CLI and MCP"
+repository = "https://github.com/wooksong/stillseek"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.6.10", features = ["derive"] }
+html2text = "0.17.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls"] }
+rmcp = { version = "3.13.0", features = ["server", "transport-io", "macros"] }
+rpassword = "7"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "process"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = "2.5.9"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+wiremock = "0.6.5"
+
+# Linux: Secret Service over D-Bus (pure Rust zbus). Windows: Credential Manager.
+# macOS reads the keychain through /usr/bin/security instead (see src/secret.rs).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+keyring = "4.2"   # feature v1: Secret Service (zbus) on *nix, Credential Manager on Windows

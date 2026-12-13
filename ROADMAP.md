@@ -1,0 +1,217 @@
+# StillSeek release roadmap
+
+If a provider runs out of quota halfway through a research session, StillSeek
+should send the same query to the next provider. Restarting the CLI or switching
+to MCP should not send the next query back to the exhausted account. Users
+should be able to see why StillSeek made each decision.
+
+The proposed first release is `stillseek` 0.1.0 on crates.io, with release notes
+on [GitHub](https://github.com/wooksong/stillseek). The CLI, JSON output and
+stdio MCP server come first. A public Rust `.or_else()` API and prebuilt
+binaries are not required for this release.
+
+The [README](README.md) and [example configuration](config.example.toml)
+describe current behavior. Unchecked items below are planned work.
+
+| Milestone | Ready when |
+|---|---|
+| M0 · Build and CI | A clean checkout builds, passes tests and installs without credentials. |
+| M1 · Local Pi alpha | The CLI and MCP pass the same fallback scenarios against mock servers. |
+| M2 · Quota handling | Fallback works without a balance lookup. Usage and confirmed limits survive restarts. |
+| M3 · Release candidate | Safety tests pass and three providers pass the required tests against real APIs. |
+| M4 · Public release | A clean install from crates.io works with the CLI, MCP and Pi. |
+
+## M0 · Build and CI
+
+StillSeek supports 12 search providers, five content extraction services and
+direct HTTP fetching. The CLI and MCP server share a SQLite ledger. StillSeek
+returns the first usable response rather than merging results.
+
+- [ ] Verify the standalone build, tests and installation without Pi or the research repository. Record the source revision and compare test results across the split.
+- [ ] Keep formatting changes separate from feature work. Run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` in CI without provider credentials.
+- [ ] Start with Linux, then add macOS and Windows builds and tests. Document which keyring and shell integrations have been tested on each OS.
+
+**Acceptance test:** Run CI from a clean checkout with no personal config,
+keys or existing database. Install with `cargo install --locked --path .`
+and run `stillseek --help`.
+
+## M1 · CLI and MCP interfaces for Pi
+
+- [ ] Share input validation, defaults and length limits between `src/main.rs` and `src/mcp.rs`. Both entry points should accept the same `fetch` lengths.
+- [x] Distinguish failed calls, skipped accounts, empty responses and successful calls for both `search` and `fetch`. The CLI offers a summary, `--verbose`, `--quiet` and `--json`. MCP exposes the same trace in `structuredContent.attempts`.
+- [ ] Document JSON examples and compatibility rules for `search`, `fetch` and `status`. Include the provider, account, result and attempts on success. Return stable error codes, messages and attempts on failure. Distinguish configuration and database errors. Send logs only to stderr.
+- [ ] Keep the MCP tools `web_search`, `web_fetch` and `pool_status`. Use Pi's built-in MCP support in the main example. Avoid naming a directly registered tool `web_search` when `pi-deep-research` already registers that name.
+- [ ] Show how to set `tier` for Tavily → Keenable → Brave without changing the defaults. Keep `status` local by default: no provider or keyring calls.
+
+**Acceptance test:** Use a temporary config, a fresh database and mock servers.
+Run each scenario through both a CLI process and an MCP client:
+
+1. When Tavily returns HTTP 432, Keenable receives the **same query**. If Keenable succeeds, Brave receives nothing.
+2. Restart StillSeek. It skips the exhausted Tavily account for the rest of the period. A rate-limited account becomes eligible again after its cooldown.
+3. Empty results and 5xx responses skip the remaining accounts for that provider. An invalid query stops the search. If all candidates fail, the caller can tell why.
+
+Confirm that Pi lists the tools and can run a search. Work on the separate
+research agent can start once these tests pass.
+
+## M2 · Remember failures and track usage
+
+An unknown balance is not an exhausted account. Try the request if local
+limits and known restrictions allow it. A provider may continue serving
+requests from prepaid credit or through automatic billing after a free
+allowance runs out. StillSeek does not enforce free-only usage. Configure
+spending controls with the provider.
+
+### M2.1 · Ledger accuracy
+
+- [x] Reserve quota separately for search and single-page extraction. Firecrawl reserves two credits for a search of up to ten results and one for a basic Markdown extraction. With one credit left, StillSeek skips the search but can still extract a page.
+- [ ] Store the provider's last reported balance separately from usage observed by StillSeek. Refreshing a balance must not change local usage or configured limits.
+- [ ] Record request counts separately from costs. Mark the unit or upper bound as unknown when it depends on factors such as search depth or result count and cannot be determined in advance.
+- [ ] In `src/ledger.rs`, distinguish shared account limits from key-specific restrictions. A rejected key should not disable other valid keys. Document how to recover after replacing a key without editing the database.
+- [ ] Tie each reservation to an account, period and request. A late response must not clear another reservation or credit a new period. Do not automatically refund a timeout after transmission if the charge is unknown.
+- [ ] Report ledger read, reservation and settlement errors separately from exhaustion or missing accounts. If a mandatory local limit cannot be checked, do not send the request.
+
+### M2.2 · Retry decisions
+
+- [ ] Prefer provider error codes and retry hints. Record exhaustion only for the affected key, account or organization. Use the provider's reset time when available. Otherwise schedule a recheck.
+- [ ] Retry rate-limited accounts after the cooldown. If HTTP 429 can mean either insufficient credit or too many concurrent calls, as with Linkup, try the next provider without blocking the first until the end of the month.
+- [ ] Compare cost and balance only when the balance is current and the units and scope match. A request that costs too much must not block a cheaper one. Show why the CLI or MCP skipped a request or why an actual call failed.
+
+### M2.3 · Optional balance lookup
+
+- [ ] Keep `status` local. Add `status --refresh` for accounts that support a lookup. Otherwise use information from search and extraction responses when available. A failed lookup or stale balance does not prove exhaustion.
+- [ ] Show the unit, scope, source (provider, local estimate or unknown), observation time and next retry time. Distinguish no configured limit from an unknown provider balance.
+
+| Provider | What to check |
+|---|---|
+| Tavily | Distinguish key, account and pay-as-you-go limits in `/usage`. Handle HTTP 432 and 433 separately. |
+| Keenable | Compare search `usage` with extraction `results[0].usage`. `/v1/billing` combines balances. `paid` describes a completed call. |
+| Firecrawl | Check the team balance and billing period in `/v2/team/credit-usage`. The balance alone does not tell us whether overages are enabled. |
+| Brave | Read monthly requests remaining only when a monthly limit applies. Do not interpret request counts as a dollar balance. |
+
+**Acceptance test:** With mock servers, show that an unknown balance or failed
+lookup still permits a search, confirmed exhaustion survives a restart only
+for the affected accounts, and calls resume after a cooldown. Test local usage
+across refreshes, conflicting key and account limits, out-of-order responses,
+period boundaries and concurrent CLI and MCP requests.
+
+## M3 · Release candidate
+
+M2 and the safety work in M3.1 can proceed in parallel. Complete both before
+running the release verification suite against real accounts.
+
+### M3.1 · External input and credentials
+
+- [ ] In `src/fetch_plain.rs`, validate the destination **before** the first connection and every redirect. Connect to the address that passed validation. The current client checks the final destination after following redirects. Document how direct fetching differs from third-party extraction.
+- [ ] Enforce response limits while reading both direct HTTP and provider responses. Apply the existing 5 MiB direct-fetch limit during download. Support cancellation and a deadline across the entire fallback sequence.
+- [ ] Use dummy credentials to verify that URL query keys, authorization headers, provider error bodies and key-command output never appear in JSON, MCP responses, logs or the ledger. Document that `key_cmd` and `base_url` require trusted configuration.
+- [ ] Treat search results and page text as untrusted data. Test that tags in titles, URLs and body text cannot escape the MCP content boundaries.
+
+<a id="live-checks"></a>
+
+### M3.2 · Tests against real provider APIs
+
+The [provider table](README.md#supported-providers) lists implemented features.
+The records below describe individual test runs, not current service health
+or automatic balance updates. **Verified** means the required operations and
+quota checks passed. **Partial** means at least one check remains open.
+Providers with partial results or no recorded run are experimental.
+
+| Provider | Date (UTC) | Result | Outstanding check |
+|---|---|---|---|
+| Firecrawl | 2026-12-12 | Verified | None for the tested search and Markdown extraction. |
+| Tavily | 2026-12-12 | Partial | Confirm extracted text and reconcile usage. |
+| Keenable | 2026-12-12 | Partial | Check the returned URL and reconcile extraction credits after the parser fix. |
+| Exa | 2026-12-12 | Partial | Compare reported costs with the team balance. |
+
+Each run used an isolated ledger and a single provider. A successful search
+returned three results with titles, URLs and snippets. The extraction target
+was the [SQLite WAL documentation](https://www.sqlite.org/wal.html).
+
+#### Firecrawl
+
+One search and one Markdown extraction each took a single Firecrawl call.
+The text contained `write-ahead logging` and `checkpoint`. Separate reads of
+`/v2/team/credit-usage` matched the ledger: two credits for the search and one
+for extraction. This run used separate reservation costs for the two operations.
+The CLI did not make the balance lookups.
+
+#### Tavily
+
+One Basic search and one extraction returned `provider = tavily` without
+fallback. The first 8,000 characters contained `checkpoint` but did not match
+the exact phrase `write-ahead logging`. Local `used` went from 0 to 1 to 2.
+The `/usage` readings immediately after each call showed no change. Those
+readings alone cannot establish the cost. This run predates the routing trace.
+
+#### Keenable
+
+An initial HTTP 401 produced `key_rejected` and disabled the temporary account.
+A new key and a separate ledger produced one successful search and one
+successful extraction without fallback. The search used one free credit and
+the reported balance matched the ledger. The page contained `sqlite`, `wal`
+and `checkpoint`, but the returned URL did not exactly match the input.
+
+After extraction, the ledger showed two credits used. At the time of the
+check, `/v1/billing` showed a decrease equivalent to one credit. The adapter
+now reads [per-page usage](https://docs.keenable.ai/credits), with a mock
+regression test. The fix still needs a check against the real API.
+
+#### Exa
+
+After confirming available free credits, we ran one `auto` search and one
+single-URL extraction with separate reservation costs enabled. Both calls
+succeeded without fallback. The page URL and title matched, and the text
+contained `write-ahead logging` and `checkpoint`.
+
+The responses reported `costDollars.total` of $0.007 for `search.neural` and
+$0.001 for `contents.text`. The lowest [advertised search price](https://exa.ai/pricing)
+does not apply to every search. Local `used` counted requests (0 → 1 → 2),
+not dollars. We did not check the team balance after the calls.
+
+#### Release verification procedure
+
+- [ ] Add `tests/live.rs` outside normal CI. Ignore these tests by default. Run one provider at a time with an account and call budget approved by the owner. Reproduce exhaustion and authentication errors on mock servers instead of deliberately triggering them on real accounts.
+- [ ] Use a temporary config and separate ledger. Check titles, URLs, snippets and extracted text. Confirm the response names the intended `provider`. A fallback to another provider or `plain-http` does not verify the target adapter.
+- [ ] Compare the ledger before and after each operation with the provider dashboard or response. Record the UTC date, tested version or revision, results by operation, cost units and source of the balance here. Keep keys, account IDs and raw responses private.
+
+For these development tests, start with providers that offer a monthly free
+allowance without a payment card. Confirm the account's available free credits
+and billing terms before making calls. Defer providers that require a card,
+even if they offer credits. Keep their adapters and mock tests.
+
+| Priority | Providers | Required checks |
+|---|---|---|
+| P0 · Required for release | [Tavily](https://www.tavily.com/pricing), [Keenable](https://keenable.ai/) and either [Firecrawl](https://www.firecrawl.dev/pricing) or [Exa](https://exa.ai/pricing) | Search, extraction and quota handling for all three |
+| P1 · Recommended | Whichever of Firecrawl or Exa was not selected for P0, plus Jina | Search and extraction |
+| P2 | SerpApi, Serper, Linkup, Parallel | Search |
+| P3 | SearXNG | Search on a self-hosted instance |
+| Deferred | [Brave](https://brave.com/search/api/), Kagi | Search with a card or paid account |
+
+**Acceptance test:** Pass the safety regression suite and record verified
+results for all three P0 providers. Missing credentials or budget leave a
+check open. Mock results cannot substitute for a real API test.
+
+## M4 · Packaging and publication
+
+- [ ] **Owner decision:** Choose a license and target operating systems. Document how `search-pool` users can migrate config paths, environment variables, keyring entries and the ledger. Verify that usage and exhaustion records survive migration.
+- [ ] Add a description, repository, README, license and tested minimum Rust version to `Cargo.toml`. Include the license file, changelog and instructions for installation, configuration, Pi integration and troubleshooting.
+- [ ] Check repository and crates.io permissions and recheck the crate name just before publishing. From a clean release commit, inspect `cargo package --list --locked` for private config, databases, keys and logs. Pass `cargo publish --dry-run --locked` and test installation from the packaged contents.
+- [ ] **Only after explicit release approval**, tag the tested commit and publish to crates.io. Create a GitHub Release from the same tag with the supported features, known limitations and installation command.
+- [ ] In a clean install directory, run `cargo install stillseek --version '=0.1.0' --locked`. Retest the CLI, MCP and Pi. Document how to yank a broken release, publish a fix and notify users.
+
+**Acceptance test:** Using only the README and no repository checkout, install
+StillSeek, run a search, extract a page and inspect the local quota estimate.
+
+## After the first release
+
+| Priority | Candidate | When to consider it |
+|---|---|---|
+| Optional | Per-research-run call budget | When Pi needs a cap across retries and fallback. Count each actual call, not skipped accounts. Stop only that run. Consider a monetary cap only when the maximum cost is known before a call. |
+| 1 | Batch search and extraction, concurrency limits, caching, Tavily Advanced | Pi traces show repeated requests, long waits or insufficient search depth. |
+| 2 | An `academic` scope for arXiv, OpenAlex, Semantic Scholar and Crossref | Evaluations show that general web search misses relevant papers. |
+| 3 | Public Rust library, prebuilt binaries, HTTP server | Users need embedding, installation without a compiler or remote access. |
+| Experiment | Parallel search, deduplication and rank fusion | A fixed query set shows enough improvement over sequential fallback to justify the extra cost. |
+
+Pi's research agent owns question decomposition, evidence management,
+checkpoints, citation checks and report writing. None of these blocks the
+search backend release.

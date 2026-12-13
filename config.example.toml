@@ -1,0 +1,87 @@
+# stillseek config. Copy to ~/.config/stillseek/config.toml
+#
+# One [[account]] per account you own. Where its key comes from:
+#   key_from = "keyring"        OS keychain; store it with `stillseek key set <provider>`
+#   key_cmd  = "op read ..."    any command that prints the key (1Password, pass, bw ...)
+#   key_env  = "VAR"            an environment variable
+#   key      = "..."            in this file (avoid)
+# Several keys of ONE account share its quota: list them in keys_env, or combine sources.
+#
+# quota kinds:
+#   { kind = "monthly", amount = N, reset_day = D }  refills on day D (UTC), default 1
+#   { kind = "daily", amount = N }                   refills every UTC day
+#   { kind = "once", amount = N }                    signup credit, never refills
+#   { kind = "unlimited" }                           default
+#
+# tier: lower is tried first. Within a tier, the account with more quota left goes first.
+# Leave tier out to use the provider's default (shown on each line).
+#
+# Free-tier numbers below are from public pages as of 2026-12. Check your own
+# dashboard and set amount to what it says.
+
+[[account]]
+provider = "keenable"          # default tier 1
+key_from = "keyring"           # stillseek key set keenable
+quota = { kind = "monthly", amount = 100000 }
+
+[[account]]
+provider = "tavily"            # default tier 2
+key_cmd = "op read op://Dev/Tavily/credential"
+quota = { kind = "monthly", amount = 1000 }
+
+[[account]]
+provider = "exa"               # default tier 2
+key_env = "EXA_API_KEY"
+quota = { kind = "monthly", amount = 1000 }
+
+[[account]]
+provider = "firecrawl"         # default tier 2
+key_env = "FIRECRAWL_API_KEY"
+quota = { kind = "monthly", amount = 1000 }
+
+[[account]]
+provider = "serpapi"           # default tier 2
+key_env = "SERPAPI_API_KEY"
+quota = { kind = "monthly", amount = 250 }
+
+[[account]]
+provider = "brave"             # default tier 3
+key_env = "BRAVE_API_KEY"
+quota = { kind = "monthly", amount = 1000 }
+
+[[account]]
+provider = "parallel"          # default tier 3
+key_env = "PARALLEL_API_KEY"
+quota = { kind = "monthly", amount = 1000 }
+
+[[account]]
+provider = "serper"            # default tier 4
+key_env = "SERPER_API_KEY"
+quota = { kind = "once", amount = 2500 }
+
+[[account]]
+provider = "linkup"            # default tier 4
+key_env = "LINKUP_API_KEY"
+quota = { kind = "once", amount = 4000 }
+
+[[account]]
+provider = "jina"              # default tier 4
+key_env = "JINA_API_KEY"
+quota = { kind = "once", amount = 1000 }
+
+# Kagi has no free tier. Uncomment if you pay for it.
+# [[account]]
+# provider = "kagi"            # default tier 5
+# key_env = "KAGI_API_KEY"
+
+# Self-hosted SearXNG: no key, no quota. Enable the JSON format in its settings.yml.
+# [[account]]
+# provider = "searxng"         # default tier 9
+# base_url = "http://localhost:8888"
+
+# Two keys of the same Tavily account (they share one quota):
+# [[account]]
+# provider = "tavily"
+# label = "team"
+# keys_env = ["TAVILY_KEY_1", "TAVILY_KEY_2"]
+# quota = { kind = "monthly", amount = 4000 }

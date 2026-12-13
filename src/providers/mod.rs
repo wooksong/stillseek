@@ -1,0 +1,289 @@
+//! One module per provider. Each exposes `search`, optionally `fetch`, and may
+//! override `classify` when the provider signals quota in its own way.
+
+use crate::signal::{CallErr, Signal, default_classify};
+use reqwest::header::{HeaderMap, RETRY_AFTER};
+use serde::Serialize;
+use serde_json::Value;
+
+mod brave;
+mod exa;
+mod firecrawl;
+mod jina;
+mod kagi;
+mod keenable;
+mod linkup;
+mod parallel;
+mod searxng;
+mod serpapi;
+mod serper;
+mod tavily;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderId {
+    Keenable,
+    Tavily,
+    Exa,
+    Brave,
+    Serper,
+    Serpapi,
+    Linkup,
+    Jina,
+    Firecrawl,
+    Parallel,
+    Searxng,
+    Kagi,
+}
+
+pub const ALL: [ProviderId; 12] = [
+    ProviderId::Keenable,
+    ProviderId::Tavily,
+    ProviderId::Exa,
+    ProviderId::Brave,
+    ProviderId::Serper,
+    ProviderId::Serpapi,
+    ProviderId::Linkup,
+    ProviderId::Jina,
+    ProviderId::Firecrawl,
+    ProviderId::Parallel,
+    ProviderId::Searxng,
+    ProviderId::Kagi,
+];
+
+impl std::str::FromStr for ProviderId {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        ALL.into_iter()
+            .find(|p| p.name() == s.to_ascii_lowercase())
+            .ok_or_else(|| format!("unknown provider {s}"))
+    }
+}
+
+impl ProviderId {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Keenable => "keenable",
+            Self::Tavily => "tavily",
+            Self::Exa => "exa",
+            Self::Brave => "brave",
+            Self::Serper => "serper",
+            Self::Serpapi => "serpapi",
+            Self::Linkup => "linkup",
+            Self::Jina => "jina",
+            Self::Firecrawl => "firecrawl",
+            Self::Parallel => "parallel",
+            Self::Searxng => "searxng",
+            Self::Kagi => "kagi",
+        }
+    }
+
+    pub fn needs_key(self) -> bool {
+        self != Self::Searxng
+    }
+
+    pub fn default_tier(self) -> u8 {
+        match self {
+            Self::Keenable => 1,
+            Self::Tavily | Self::Exa | Self::Firecrawl | Self::Serpapi => 2,
+            Self::Brave | Self::Parallel => 3,
+            Self::Serper | Self::Linkup | Self::Jina => 4,
+            Self::Kagi => 5,
+            Self::Searxng => 9,
+        }
+    }
+
+    pub fn can_fetch(self) -> bool {
+        matches!(
+            self,
+            Self::Keenable | Self::Tavily | Self::Exa | Self::Jina | Self::Firecrawl
+        )
+    }
+
+    /// Quota units one search spends. Most providers count one request as one;
+    /// Firecrawl bills 2 credits per 10 results.
+    pub fn search_cost(self) -> u64 {
+        if self == Self::Firecrawl { 2 } else { 1 }
+    }
+
+    pub async fn search(self, c: &Ctx<'_>, r: &SearchReq) -> Result<Out<Vec<Hit>>, CallErr> {
+        match self {
+            Self::Keenable => keenable::search(c, r).await,
+            Self::Tavily => tavily::search(c, r).await,
+            Self::Exa => exa::search(c, r).await,
+            Self::Brave => brave::search(c, r).await,
+            Self::Serper => serper::search(c, r).await,
+            Self::Serpapi => serpapi::search(c, r).await,
+            Self::Linkup => linkup::search(c, r).await,
+            Self::Jina => jina::search(c, r).await,
+            Self::Firecrawl => firecrawl::search(c, r).await,
+            Self::Parallel => parallel::search(c, r).await,
+            Self::Searxng => searxng::search(c, r).await,
+            Self::Kagi => kagi::search(c, r).await,
+        }
+    }
+
+    pub async fn fetch(self, c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
+        match self {
+            Self::Keenable => keenable::fetch(c, url).await,
+            Self::Tavily => tavily::fetch(c, url).await,
+            Self::Exa => exa::fetch(c, url).await,
+            Self::Jina => jina::fetch(c, url).await,
+            Self::Firecrawl => firecrawl::fetch(c, url).await,
+            _ => Err(CallErr::Unsupported),
+        }
+    }
+
+    pub fn classify(self, e: &CallErr) -> Signal {
+        match self {
+            Self::Tavily => tavily::classify(e),
+            Self::Keenable => keenable::classify(e),
+            Self::Serpapi => serpapi::classify(e),
+            Self::Brave => brave::classify(e),
+            Self::Jina => jina::classify(e),
+            _ => default_classify(e),
+        }
+    }
+}
+
+/// Everything a provider call needs.
+pub struct Ctx<'a> {
+    pub http: &'a reqwest::Client,
+    pub key: &'a str,
+    pub base_url: Option<&'a str>,
+}
+
+impl Ctx<'_> {
+    /// The account's base_url override (tests, proxies), else the default.
+    pub fn base(&self, default: &str) -> String {
+        self.base_url.unwrap_or(default).trim_end_matches('/').to_string()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchReq {
+    pub query: String,
+    pub max_results: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Hit {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Page {
+    pub url: String,
+    pub title: Option<String>,
+    pub content: String,
+}
+
+/// A provider's answer, plus the remaining quota if the provider reported it.
+pub struct Out<T> {
+    pub items: T,
+    pub remaining: Option<u64>,
+}
+
+impl<T> Out<T> {
+    pub fn new(items: T) -> Self {
+        Self {
+            items,
+            remaining: None,
+        }
+    }
+}
+
+pub struct Resp {
+    pub json: Value,
+    pub headers: HeaderMap,
+}
+
+fn transport_error(e: reqwest::Error) -> CallErr {
+    if e.is_timeout() { CallErr::Timeout } else { CallErr::Transport(e.without_url().to_string()) }
+}
+
+/// Send a request; non-2xx becomes `CallErr::Http` with the body kept for classify.
+pub async fn send(rb: reqwest::RequestBuilder) -> Result<Resp, CallErr> {
+    let r = rb.send().await.map_err(transport_error)?;
+    let status = r.status().as_u16();
+    let headers = r.headers().clone();
+    let retry_after = headers
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        // Brave sends no Retry-After; the first X-RateLimit-Reset value is the wait.
+        .or_else(|| {
+            headers.get("x-ratelimit-reset")?.to_str().ok()?.split(',').next()?.trim().parse().ok()
+        });
+    let body = r.text().await.map_err(transport_error)?;
+    if !(200..300).contains(&status) {
+        let body: String = body.chars().take(2000).collect();
+        return Err(CallErr::Http {
+            status,
+            retry_after,
+            body,
+        });
+    }
+    let json = serde_json::from_str(&body).map_err(|e| CallErr::Decode(e.to_string()))?;
+    Ok(Resp { json, headers })
+}
+
+/// String at a JSON path like `["a", "b"]`; empty when missing.
+pub fn s(v: &Value, path: &[&str]) -> String {
+    opt(v, path).unwrap_or_default()
+}
+
+pub fn opt(v: &Value, path: &[&str]) -> Option<String> {
+    let mut cur = v;
+    for k in path {
+        cur = cur.get(*k)?;
+    }
+    match cur {
+        Value::String(x) if !x.is_empty() => Some(x.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Array at a JSON path; empty when missing.
+pub fn arr<'a>(v: &'a Value, path: &[&str]) -> &'a [Value] {
+    let mut cur = v;
+    for k in path {
+        match cur.get(*k) {
+            Some(x) => cur = x,
+            None => return &[],
+        }
+    }
+    cur.as_array().map(|a| a.as_slice()).unwrap_or(&[])
+}
+
+/// Build hits from an array, dropping entries without a URL.
+pub fn hits(items: &[Value], title: &str, url: &str, snippet: &[&str], date: Option<&str>, score: Option<&str>) -> Vec<Hit> {
+    items
+        .iter()
+        .filter_map(|it| {
+            let url = opt(it, &[url])?;
+            Some(Hit {
+                title: s(it, &[title]),
+                url,
+                snippet: snippet.iter().find_map(|k| opt(it, &[k])).unwrap_or_default(),
+                published: date.and_then(|d| opt(it, &[d])),
+                score: score.and_then(|k| it.get(k)).and_then(Value::as_f64),
+            })
+        })
+        .collect()
+}
+
+/// Lower-cased body, for providers that signal quota in text.
+pub fn body_lc(e: &CallErr) -> Option<(u16, String)> {
+    match e {
+        CallErr::Http { status, body, .. } => Some((*status, body.to_ascii_lowercase())),
+        _ => None,
+    }
+}

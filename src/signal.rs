@@ -1,0 +1,67 @@
+//! What a provider's failure means for the pool.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signal {
+    /// Quota or credits are gone: hold the account until it refills.
+    Exhausted,
+    /// Too fast: rest this account, try another one.
+    RateLimited(Option<u64>),
+    /// Bad or revoked key: take the account out.
+    AuthFailed,
+    /// Provider trouble (5xx, timeout, unreadable reply): try another provider.
+    Transient,
+    /// The request itself is wrong (bad query, bad URL): stop and report.
+    ClientError,
+}
+
+/// An error from one provider call.
+#[derive(Debug, Clone)]
+pub enum CallErr {
+    Http {
+        status: u16,
+        retry_after: Option<u64>,
+        body: String,
+    },
+    Timeout,
+    Transport(String),
+    Decode(String),
+    /// The provider has no such endpoint (e.g. no fetch).
+    Unsupported,
+}
+
+impl std::fmt::Display for CallErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CallErr::Http { status, body, .. } => {
+                let b: String = body.chars().take(160).collect();
+                write!(f, "HTTP {status}: {b}")
+            }
+            CallErr::Timeout => write!(f, "timeout"),
+            CallErr::Transport(e) => write!(f, "network: {e}"),
+            CallErr::Decode(e) => write!(f, "unreadable reply: {e}"),
+            CallErr::Unsupported => write!(f, "not supported"),
+        }
+    }
+}
+
+/// The rule every provider starts from.
+pub fn by_status(status: u16, retry_after: Option<u64>) -> Signal {
+    match status {
+        401 | 403 => Signal::AuthFailed,
+        402 => Signal::Exhausted,
+        429 => Signal::RateLimited(retry_after),
+        408 | 500..=599 => Signal::Transient,
+        _ => Signal::ClientError,
+    }
+}
+
+pub fn default_classify(e: &CallErr) -> Signal {
+    match e {
+        CallErr::Http {
+            status,
+            retry_after,
+            ..
+        } => by_status(*status, *retry_after),
+        CallErr::Timeout | CallErr::Transport(_) | CallErr::Decode(_) | CallErr::Unsupported => Signal::Transient,
+    }
+}
