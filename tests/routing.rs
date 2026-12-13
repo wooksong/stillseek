@@ -150,3 +150,87 @@ async fn cooldown_blocks_only_until_the_deadline() {
     assert_eq!(status(&cli).await, status(&mcp).await);
     assert_eq!(server.received_requests().await.unwrap().len(), 8);
 }
+
+#[tokio::test]
+async fn empty_results_and_server_errors_skip_sibling_accounts() {
+    for (code, outcome) in [(200, "empty"), (503, "failed")] {
+        let server = MockServer::start().await;
+        Mock::given(path("/search"))
+            .respond_with(ResponseTemplate::new(code).set_body_json(json!({"results":[]})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        fallback(&server).await;
+        let cfg = format!(
+            r#"{}
+            [[account]]
+            provider = "tavily"
+            label = "sibling"
+            key = "other"
+            tier = 1
+            quota = {{ kind = "monthly", amount = 100 }}
+            base_url = "{}"
+        "#,
+            config(&server),
+            server.uri()
+        );
+        let cli = Fixture::new(&cfg);
+        let mcp = Fixture::new(&cfg);
+        let result = cli.cli(&["search", QUERY], true).await;
+        assert_eq!(result, mcp_search(&mcp, true).await);
+        let trace = &result["attempts"];
+        assert_eq!(trace[0]["outcome"], outcome);
+        assert_eq!(trace[1]["account"], "tavily:sibling");
+        assert_eq!(trace[1]["reason"], "provider_skipped");
+        assert_eq!(trace[2]["provider"], "keenable");
+        assert_eq!(trace[2]["outcome"], "success");
+        assert_eq!(status(&cli).await, status(&mcp).await);
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    }
+}
+
+#[tokio::test]
+async fn all_providers_failing_keeps_the_whole_trace() {
+    let server = MockServer::start().await;
+    for endpoint in ["/search", "/v1/search", "/res/v1/web/search"] {
+        Mock::given(path(endpoint))
+            .respond_with(ResponseTemplate::new(503).set_body_string("private diagnostic"))
+            .expect(2)
+            .mount(&server)
+            .await;
+    }
+    let cli = Fixture::new(&config(&server));
+    let mcp = Fixture::new(&config(&server));
+    let error = cli.cli(&["search", QUERY], false).await;
+    assert_eq!(error, mcp_search(&mcp, false).await);
+    assert_eq!(error["code"], "no_results");
+    assert!(!error.to_string().contains("private diagnostic"));
+    let attempts = error["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 3);
+    for (attempt, provider) in attempts.iter().zip(["tavily", "keenable", "brave"]) {
+        assert_eq!(attempt["provider"], provider);
+        assert_eq!(attempt["reason"], "provider_error");
+    }
+    assert_eq!(status(&cli).await, status(&mcp).await);
+}
+
+#[tokio::test]
+async fn invalid_queries_never_fall_through_to_another_provider() {
+    let server = MockServer::start().await;
+    Mock::given(path("/search"))
+        .and(body_partial_json(json!({"query":QUERY})))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(2)
+        .mount(&server)
+        .await;
+    fallback(&server).await;
+    let cli = Fixture::new(&config(&server));
+    let mcp = Fixture::new(&config(&server));
+    let error = cli.cli(&["search", QUERY], false).await;
+    assert_eq!(error, mcp_search(&mcp, false).await);
+    assert_eq!(error["code"], "request_rejected");
+    assert_eq!(error["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(error["attempts"][0]["http_status"], 400);
+    assert_eq!(status(&cli).await, status(&mcp).await);
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
