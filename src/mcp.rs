@@ -2,7 +2,7 @@
 
 use crate::pool::{Pool, PoolError, SearchArgs};
 use crate::providers::ProviderId;
-use crate::trace::{Attempt, route};
+use crate::trace::route;
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -40,20 +40,14 @@ pub struct WebFetch {
     pub max_chars: Option<usize>,
 }
 
-fn text(s: String) -> CallToolResult {
-    CallToolResult::success(vec![ContentBlock::text(s)])
+fn success(text: String, data: serde_json::Value) -> CallToolResult {
+    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+    result.structured_content = Some(data);
+    result
 }
 
 fn fail(s: String) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(s)])
-}
-
-fn routed(s: String, provider: &str, attempts: &[Attempt]) -> CallToolResult {
-    let mut result = text(s);
-    result.structured_content = Some(serde_json::json!({
-        "provider": provider, "attempts": attempts
-    }));
-    result
 }
 
 fn pool_error(error: PoolError) -> CallToolResult {
@@ -114,7 +108,7 @@ impl Server {
                     }
                     t.push('\n');
                 }
-                routed(t, &out.provider, &out.attempts)
+                success(t, serde_json::json!(out))
             }
             Err(e) => pool_error(e),
         })
@@ -132,7 +126,7 @@ impl Server {
         let max = a.max_chars.unwrap_or(40_000).clamp(500, 200_000);
         Ok(match self.pool.fetch(&a.url, max).await {
             Ok(out) => {
-                let title = out.page.title.unwrap_or_default();
+                let title = out.page.title.as_deref().unwrap_or_default();
                 let summary = route(&out.attempts, false);
                 let page = format!(
                     "<page url=\"{}\" title=\"{}\" via=\"{}\" trust=\"untrusted\">\n{}\n</page>",
@@ -146,7 +140,7 @@ impl Server {
                 } else {
                     format!("via {}{summary}\n\n{page}", out.account)
                 };
-                routed(output, &out.provider, &out.attempts)
+                success(output, serde_json::json!(out))
             }
             Err(e) => pool_error(e),
         })
@@ -158,8 +152,9 @@ impl Server {
     )]
     async fn pool_status(&self) -> Result<CallToolResult, McpError> {
         let rows = self.pool.status();
-        Ok(text(
+        Ok(success(
             serde_json::to_string_pretty(&rows).unwrap_or_default(),
+            serde_json::json!({"accounts": rows}),
         ))
     }
 }
