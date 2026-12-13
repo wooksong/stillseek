@@ -120,15 +120,21 @@ credential restrictions or locally configured limits.
 
 ## M3 · Release candidate
 
-M2 and the safety work in M3.1 can proceed in parallel. Complete both before
-running the release verification suite against real accounts.
+**Open.** Safety checks passed on Linux. The release still needs owner-approved
+live runs on the candidate revision. Earlier results below are historical.
 
 ### M3.1 · External input and credentials
 
-- [ ] In `src/fetch_plain.rs`, validate the destination **before** the first connection and every redirect. Connect to the address that passed validation. The current client checks the final destination after following redirects. Document how direct fetching differs from third-party extraction.
-- [ ] Enforce response limits while reading both direct HTTP and provider responses. Apply the existing 5 MiB direct-fetch limit during download. Support cancellation and a deadline across the entire fallback sequence.
-- [ ] Use dummy credentials to verify that URL query keys, authorization headers, provider error bodies and key-command output never appear in JSON, MCP responses, logs or the ledger. Document that `key_cmd` and `base_url` require trusted configuration.
-- [ ] Treat search results and page text as untrusted data. Test that tags in titles, URLs and body text cannot escape the MCP content boundaries.
+- [x] Validate the initial destination and every redirect **before** connecting. [Direct HTTP](src/fetch_plain.rs) pins the validated addresses and uses no environment proxy. [Third-party extraction](README.md#fetching-a-page) runs on the provider's network.
+- [x] Enforce a [5 MiB streaming limit](src/body.rs) for direct pages and provider responses. Apply [cancellation and a shared deadline](docs/interfaces.md#cancellation-and-deadlines) across the fallback sequence.
+- [x] Test query keys, authorization headers, provider errors and command output against CLI JSON, MCP output, trace logs and SQLite using [dummy credentials](tests/safety.rs). Document the trust required for `key_cmd` and `base_url`.
+- [x] Escape untrusted search and page fields inside MCP text boundaries. [Test titles, URLs, snippets, dates and page bodies](tests/parity.rs) while preserving ordinary JSON strings.
+
+**Linux, 2026-12-13 UTC, `a90439b`:** A clean checkout with an isolated home
+and no provider credentials passed formatting, Clippy with warnings denied,
+87 offline tests and a debug install smoke test. The live test was ignored.
+A separate CLI Ctrl+C check against a mock server stopped an in-flight call
+and left one settled, uncertain request. No provider API was used.
 
 <a id="live-checks"></a>
 
@@ -194,9 +200,15 @@ not dollars. We did not check the team balance after the calls.
 
 #### Release verification procedure
 
-- [ ] Add `tests/live.rs` outside normal CI. Ignore these tests by default. Run one provider at a time with an account and call budget approved by the owner. Reproduce exhaustion and authentication errors on mock servers instead of deliberately triggering them on real accounts.
-- [ ] Use a temporary config and separate ledger. Check titles, URLs, snippets and extracted text. Confirm the response names the intended `provider`. A fallback to another provider or `plain-http` does not verify the target adapter.
-- [ ] Compare the ledger before and after each operation with the provider dashboard or response. Record the UTC date, tested version or revision, results by operation, cost units and source of the balance here. Keep keys, account IDs and raw responses private.
+- [x] Keep [the real API test](tests/live.rs) ignored by default. Require explicit approval for one provider and a fixed call budget. Reproduce exhaustion and authentication errors only on mock servers.
+- [x] Rehearse with [mock providers](tests/live/mock.rs), a temporary config and a fresh ledger. Validate titles, URLs, snippets, page text, the chosen provider and a single successful attempt. Never count direct HTTP as extraction.
+- [x] Check local counters and provider observations before and after each operation. A delayed or contradictory balance is not a pass.
+- [ ] Run [the live procedure](docs/live-checks.md) for Tavily on the candidate revision.
+- [ ] Run it for Keenable and reconcile the returned URL and per-page credit change.
+- [ ] Run it for Firecrawl, or separately verify Exa with team balance evidence.
+
+Record the UTC date, revision, result by operation, cost units and balance
+source above. Keep credentials, account identifiers and raw responses private.
 
 For these development tests, start with providers that offer a monthly free
 allowance without a payment card. Confirm the account's available free credits
