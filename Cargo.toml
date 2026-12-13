@@ -25,6 +25,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.9"
 
 [dev-dependencies]
+tokio = { version = "1.54.1", features = ["io-util"] }
 tempfile = "3.27.0"
 wiremock = "0.6.5"
 
