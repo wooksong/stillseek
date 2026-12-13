@@ -37,7 +37,9 @@ pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
     .await?;
     let first = arr(&res.json, &["results"]).first();
     Ok(Out::new(Page {
-        url: url.into(),
+        url: first
+            .and_then(|v| opt(v, &["url"]))
+            .unwrap_or_else(|| url.into()),
         title: first.and_then(|v| opt(v, &["title"])),
         content: first.map(|v| s(v, &["raw_content"])).unwrap_or_default(),
     }))

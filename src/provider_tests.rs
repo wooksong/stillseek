@@ -461,3 +461,32 @@ async fn oversized_success_is_not_a_result_and_errors_keep_their_status() {
         }
     }
 }
+
+#[tokio::test]
+async fn extraction_does_not_claim_a_match_when_the_provider_returns_a_different_page() {
+    let server = MockServer::start().await;
+    let http = reqwest::Client::new();
+    let base = server.uri();
+    let ctx = Ctx {
+        http: &http,
+        key: "dummy",
+        base_url: Some(&base),
+    };
+    Mock::given(path("/extract"))
+        .respond_with(ok(
+            json!({"results":[{"url":"https://final.example/","raw_content":"text"}]}),
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1/fetch"))
+        .respond_with(ok(json!({"results":[{"content":"text"}]})))
+        .mount(&server)
+        .await;
+    let initial = "https://initial.example/";
+    let page = ProviderId::Tavily.fetch(&ctx, initial).await.unwrap().items;
+    assert_eq!(page.url, "https://final.example/");
+    assert!(matches!(
+        ProviderId::Keenable.fetch(&ctx, initial).await,
+        Err(crate::signal::CallErr::Decode)
+    ));
+}

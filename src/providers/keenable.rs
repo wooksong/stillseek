@@ -44,7 +44,7 @@ pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
     )
     .await?;
     let first = arr(&res.json, &["results"]).first();
-    if let Some(err) = first.and_then(|v| v.get("error")) {
+    if let Some(err) = first.and_then(|v| v.get("error")).filter(|e| !e.is_null()) {
         // Per-URL failure comes back as HTTP 200.
         let status = err.get("status").and_then(Value::as_u64).unwrap_or(502) as u16;
         return Err(CallErr::Http {
@@ -55,9 +55,11 @@ pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
     }
     Ok(Out {
         items: Page {
-            url: first
-                .and_then(|v| opt(v, &["url"]))
-                .unwrap_or_else(|| url.into()),
+            // A missing page identity must not look like a verified URL match.
+            url: match first {
+                Some(page) => opt(page, &["url"]).ok_or(CallErr::Decode)?,
+                None => url.into(), // an empty result, never returned to the caller
+            },
             title: first.and_then(|v| opt(v, &["title"])),
             content: first.map(|v| s(v, &["content"])).unwrap_or_default(),
         },
