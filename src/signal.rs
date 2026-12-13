@@ -4,6 +4,10 @@
 pub enum Signal {
     /// Quota or credits are gone: hold the account until it refills.
     Exhausted,
+    /// The provider may be limiting this key rather than the entire account.
+    KeyExhausted,
+    /// The provider explicitly forbids retrying before a top-up.
+    TopUpRequired,
     /// Too fast: rest this account, try another one.
     RateLimited(Option<u64>),
     /// Bad or revoked key: take the account out.

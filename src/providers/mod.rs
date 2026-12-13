@@ -136,6 +136,8 @@ impl ProviderId {
 
     pub fn classify(self, e: &CallErr) -> Signal {
         match self {
+            // Exa 402 can be a key budget rather than the team's balance.
+            Self::Exa if matches!(e, CallErr::Http { status: 402, .. }) => Signal::KeyExhausted,
             Self::Tavily => tavily::classify(e),
             Self::Keenable => keenable::classify(e),
             Self::Serpapi => serpapi::classify(e),

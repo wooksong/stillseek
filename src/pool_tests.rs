@@ -93,7 +93,7 @@ async fn exhausted_key_moves_to_next_account_of_same_provider() {
 
     let a = &p.accounts[0];
     let st = p.ledger.state(&a.id, &a.quota, Utc::now()).unwrap();
-    assert_eq!(st.status, Status::Exhausted);
+    assert_eq!(p.status().unwrap()[0].status, "exhausted");
     assert_eq!(st.used, 0, "an unbilled call is refunded");
 
     // Second search skips the exhausted account without calling it.
@@ -190,11 +190,7 @@ async fn bad_request_stops_and_bad_key_disables() {
         0,
         "stop means stop"
     );
-    let a = &p.accounts[0];
-    assert_eq!(
-        p.ledger.state(&a.id, &a.quota, Utc::now()).unwrap().status,
-        Status::Disabled
-    );
+    assert_eq!(p.status().unwrap()[0].status, "disabled");
 }
 
 #[tokio::test]

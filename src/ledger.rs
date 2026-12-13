@@ -2,10 +2,12 @@
 //!
 //! Local limits count reservations. Provider snapshots are observations, never refunds.
 
+mod retry;
 use crate::config::Quota;
 use crate::signal::Signal;
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, TimeZone, Utc};
+pub use retry::fingerprint;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -29,6 +31,7 @@ pub struct State {
     pub requests: u64,
     pub uncertain: u64,
     pub balances: Vec<Balance>,
+    holds: Vec<retry::Restriction>,
     pub remaining: Option<u64>,
     pub status: Status,
     /// Unix seconds: when an exhausted account refills or a cooldown ends.
@@ -70,12 +73,12 @@ impl Balance {
 pub struct Reservation {
     id: String,
     serial: i64,
+    key: Vec<u8>,
 }
 
 pub enum Settlement {
     Success(Option<u64>),
     Failed(Signal, String),
-    NotSent,
 }
 
 const LOCAL_EXHAUSTION: &str = "ledger: not enough quota left";
@@ -130,6 +133,7 @@ impl Ledger {
 
     fn setup(conn: &Connection) -> rusqlite::Result<()> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.execute_batch(retry::SCHEMA)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS account (
                 id TEXT PRIMARY KEY,
@@ -190,17 +194,30 @@ impl Ledger {
         Ok(st)
     }
 
-    /// Check and reserve in one transaction, shared across processes.
-    pub fn reserve(
+    #[cfg(test)]
+    fn reserve(
         &self,
         id: &str,
         quota: &Quota,
         cost: u64,
         now: DateTime<Utc>,
     ) -> Result<(Option<Reservation>, State)> {
+        self.reserve_for(id, quota, cost, now, vec![])
+    }
+
+    /// Check and reserve in one transaction, shared across processes.
+    pub fn reserve_for(
+        &self,
+        id: &str,
+        quota: &Quota,
+        cost: u64,
+        now: DateTime<Utc>,
+        key: Vec<u8>,
+    ) -> Result<(Option<Reservation>, State)> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let st = load(&tx, id, quota, now)?;
+        let mut st = load(&tx, id, quota, now)?;
+        st.apply_key(&key);
         let mut ticket = None;
         if st.status == Status::Ok && st.remaining.is_none_or(|n| n >= cost) {
             let cost = i64::try_from(cost)?;
@@ -215,6 +232,7 @@ impl Ledger {
             ticket = Some(Reservation {
                 id: id.into(),
                 serial: tx.last_insert_rowid(),
+                key,
             });
         } else if st.status == Status::Ok && st.remaining == Some(0) {
             set_status(
@@ -240,7 +258,8 @@ impl Ledger {
     ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Reservation { id, serial } = ticket;
+        let id = &ticket.id;
+        let serial = ticket.serial;
         let Some((window, cost)) = tx
             .query_row(
                 "SELECT period,cost FROM pending WHERE id=?1 AND serial=?2",
@@ -255,7 +274,7 @@ impl Ledger {
         if window != period(quota, now).0 {
             return Ok(tx.commit()?);
         }
-        let sent = !matches!(outcome, Settlement::NotSent);
+
         let unknown = matches!(outcome, Settlement::Failed(Signal::Transient, _));
         if !unknown && !matches!(outcome, Settlement::Success(_)) {
             tx.execute(
@@ -264,36 +283,26 @@ impl Ledger {
             )?;
         }
         tx.execute(
-            "UPDATE meter SET requests=requests+?2, uncertain=uncertain+?3 WHERE id=?1",
-            params![id, sent, if unknown { cost } else { 0 }],
+            "UPDATE meter SET requests=requests+1, uncertain=uncertain+?2 WHERE id=?1",
+            params![id, if unknown { cost } else { 0 }],
         )?;
+        retry::record(&tx, &ticket, now.timestamp(), &outcome)?;
         match outcome {
             Settlement::Success(Some(n)) => {
-                let data = serde_json::to_string(&[Balance::response(&id, n, now)])?;
+                let data = serde_json::to_string(&[Balance::response(id, n, now)])?;
                 tx.execute(
                     "UPDATE meter SET balances=?2,observed=?3 WHERE id=?1 AND observed<?3",
                     params![id, data, serial],
                 )?;
             }
-            Settlement::Failed(signal, note) => match signal {
-                Signal::Exhausted => {
-                    let until = match quota {
-                        Quota::Unlimited => Some(now.timestamp() + 3600),
-                        _ => period(quota, now).1,
-                    };
-                    set_status(&tx, &id, "exhausted", until, Some(&note))?;
-                }
-                Signal::RateLimited(wait) => {
-                    let secs = wait.unwrap_or(60);
-                    let until = now
-                        .timestamp()
-                        .saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
-                        .min(DateTime::<Utc>::MAX_UTC.timestamp());
-                    set_status(&tx, &id, "cooldown", Some(until), Some(&note))?;
-                }
-                Signal::AuthFailed => set_status(&tx, &id, "disabled", None, Some(&note))?,
-                _ => {}
-            },
+            Settlement::Failed(Signal::RateLimited(wait), note) => {
+                let secs = wait.unwrap_or(60);
+                let until = now
+                    .timestamp()
+                    .saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
+                    .min(DateTime::<Utc>::MAX_UTC.timestamp());
+                tx.execute("UPDATE account SET status='cooldown', until=?2,note=?3 WHERE id=?1 AND (status!='cooldown' OR until<?2)",params![id,until,note])?;
+            }
             _ => {}
         }
         Ok(tx.commit()?)
@@ -376,7 +385,8 @@ fn load(conn: &Connection, id: &str, quota: &Quota, now: DateTime<Utc>) -> Resul
     let (requests,uncertain,data)=conn.query_row(
         "SELECT requests, uncertain + COALESCE((SELECT SUM(cost) FROM pending WHERE id=?1),0),balances FROM meter WHERE id=?1",
         [id], |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?;
-    Ok(State {
+    let mut state = State {
+        holds: retry::active(conn, id, now.timestamp())?,
         requests: requests.try_into()?,
         uncertain: uncertain.try_into()?,
         balances: serde_json::from_str(&data)?,
@@ -385,7 +395,9 @@ fn load(conn: &Connection, id: &str, quota: &Quota, now: DateTime<Utc>) -> Resul
         status,
         until,
         note,
-    })
+    };
+    state.apply_key(&[]);
+    Ok(state)
 }
 
 #[cfg(test)]
@@ -454,7 +466,13 @@ mod tests {
         let now = at(2026, 12, 11);
         let a = book(&l, 3, now);
         assert!(l.reserve("t:a", &MONTHLY, 1, now).unwrap().0.is_none());
-        l.settle(a, &MONTHLY, now, Settlement::NotSent).unwrap();
+        l.settle(
+            a,
+            &MONTHLY,
+            now,
+            Settlement::Failed(Signal::ClientError, "400".into()),
+        )
+        .unwrap();
         let b = book(&l, 1, now);
         l.settle(
             b,
@@ -488,7 +506,13 @@ mod tests {
         let jan = at(2027, 1, 1);
         let old = book(&l, 2, dec);
         let current = book(&l, 1, jan);
-        l.settle(old, &MONTHLY, jan, Settlement::NotSent).unwrap();
+        l.settle(
+            old,
+            &MONTHLY,
+            jan,
+            Settlement::Failed(Signal::ClientError, "400".into()),
+        )
+        .unwrap();
         l.settle(
             current,
             &MONTHLY,

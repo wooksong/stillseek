@@ -51,7 +51,7 @@ async fn keenable_search_reads_credits_and_classifies_billing() {
         retry_after: None,
         body: r#"{"type":"billing_error","code":"insufficient_credits"}"#.into(),
     };
-    assert_eq!(ProviderId::Keenable.classify(&e), Signal::Exhausted);
+    assert_eq!(ProviderId::Keenable.classify(&e), Signal::TopUpRequired);
     let e = crate::signal::CallErr::Http {
         status: 429,
         retry_after: None,

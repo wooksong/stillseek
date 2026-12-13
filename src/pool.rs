@@ -3,7 +3,7 @@
 use crate::config::Account;
 use crate::fetch_plain;
 use crate::input::{FetchArgs, SearchArgs};
-use crate::ledger::{Balance, Ledger, Settlement, State, Status};
+use crate::ledger::{Balance, Ledger, Settlement, State, Status, fingerprint};
 use crate::providers::{Ctx, Hit, Page, ProviderId, SearchReq};
 use crate::signal::{CallErr, Signal};
 use crate::trace::{Attempt, Outcome, SkipReason};
@@ -96,6 +96,7 @@ pub struct AccountStatus {
 enum Step<T> {
     Done(T),
     Next,
+    NextKey,
     SkipProvider,
     Stop,
 }
@@ -285,7 +286,7 @@ impl Pool {
         let mut attempts = Vec::new();
         let mut skip: HashSet<ProviderId> = HashSet::new();
         let order = self.order(want);
-        for (acc, state) in order {
+        'account: for (acc, state) in order {
             let mut note = |outcome| {
                 attempts.push(Attempt {
                     provider: acc.provider.name(),
@@ -303,80 +304,97 @@ impl Pool {
                     format!("cannot {phase} ledger for {}", acc.id),
                 )
             };
-            if state.is_none() {
+            let Some(state) = state else {
                 note(Outcome::local_skip(SkipReason::LedgerUnavailable));
                 return Err(db_error("read").with_attempts(attempts));
-            }
+            };
             let cost = reservation_cost(acc.provider);
-            let (ticket, state) = match self.ledger.reserve(&acc.id, &acc.quota, cost, Utc::now()) {
-                Ok((Some(ticket), state)) => (ticket, state),
-                Ok((None, state)) => {
-                    note(Outcome::denied(&state, cost));
-                    continue;
-                }
-                Err(_) => {
-                    note(Outcome::local_skip(SkipReason::LedgerUnavailable));
-                    return Err(db_error("reserve").with_attempts(attempts));
-                }
-            };
-            let settle = |outcome| self.ledger.settle(ticket, &acc.quota, Utc::now(), outcome);
-            // Spread calls over an account's keys.
-            let key = match acc.keys.get((state.used as usize) % acc.keys.len().max(1)) {
-                None => String::new(),
-                Some(secret) => match secret.get().await {
-                    Ok(k) => k,
-                    Err(_) => {
-                        // Locked vault or missing entry: not the provider's fault, so the
-                        // ledger keeps no mark. The secret remembers the failure for a while.
-                        note(Outcome::local_skip(SkipReason::KeyUnavailable));
-                        if settle(Settlement::NotSent).is_err() {
-                            return Err(db_error("settle").with_attempts(attempts));
-                        }
-                        continue;
-                    }
-                },
-            };
-            let (step, outcome) = match call(acc, key).await {
-                Ok((items, remaining)) => {
-                    let step = if accept(acc, items) {
-                        note(Outcome::Success);
-                        Step::Done(())
-                    } else {
-                        note(Outcome::Empty);
-                        Step::SkipProvider
-                    };
-                    (step, Settlement::Success(remaining))
-                }
-                Err(e) => {
-                    let sig = acc.provider.classify(&e);
-                    let failure = Outcome::failure(sig, &e);
-                    let outcome = Settlement::Failed(sig, failure.to_string());
-                    note(failure);
-                    let step = match sig {
-                        Signal::Exhausted | Signal::RateLimited(_) | Signal::AuthFailed => {
-                            Step::Next
-                        }
-                        Signal::Transient => Step::SkipProvider,
-                        Signal::ClientError => Step::Stop,
-                    };
-                    (step, outcome)
-                }
-            };
-            if settle(outcome).is_err() {
-                return Err(db_error("settle").with_attempts(attempts));
+            if state.status != Status::Ok || state.remaining.is_some_and(|n| n < cost) {
+                note(Outcome::denied(&state, cost));
+                continue;
             }
-            match step {
-                Step::Done(()) => return Ok(attempts),
-                Step::Next => {}
-                Step::SkipProvider => {
-                    skip.insert(acc.provider);
+            // Try another key only when the rejection is specific to that key.
+            let len = acc.keys.len().max(1);
+            let start = state.requests as usize % len;
+            for offset in 0..len {
+                let key = match acc.keys.get((start + offset) % len) {
+                    None => String::new(),
+                    Some(secret) => match secret.get().await {
+                        Ok(k) => k,
+                        Err(_) => {
+                            note(Outcome::local_skip(SkipReason::KeyUnavailable));
+                            continue;
+                        }
+                    },
+                };
+                let hash = fingerprint(&acc.id, &key);
+                let ticket =
+                    match self
+                        .ledger
+                        .reserve_for(&acc.id, &acc.quota, cost, Utc::now(), hash)
+                    {
+                        Ok((Some(ticket), _)) => ticket,
+                        Ok((None, denied)) => {
+                            note(Outcome::denied(&denied, cost));
+                            if matches!(denied.status, Status::Disabled | Status::Exhausted) {
+                                continue;
+                            }
+                            continue 'account;
+                        }
+                        Err(_) => {
+                            note(Outcome::local_skip(SkipReason::LedgerUnavailable));
+                            return Err(db_error("reserve").with_attempts(attempts));
+                        }
+                    };
+                let (step, outcome) = match call(acc, key).await {
+                    Ok((items, remaining)) => {
+                        let step = if accept(acc, items) {
+                            note(Outcome::Success);
+                            Step::Done(())
+                        } else {
+                            note(Outcome::Empty);
+                            Step::SkipProvider
+                        };
+                        (step, Settlement::Success(remaining))
+                    }
+                    Err(e) => {
+                        let sig = acc.provider.classify(&e);
+                        let failure = Outcome::failure(sig, &e);
+                        let outcome = Settlement::Failed(sig, failure.to_string());
+                        note(failure);
+                        let step = match sig {
+                            Signal::AuthFailed | Signal::KeyExhausted => Step::NextKey,
+                            Signal::Exhausted | Signal::TopUpRequired | Signal::RateLimited(_) => {
+                                Step::Next
+                            }
+                            Signal::Transient => Step::SkipProvider,
+                            Signal::ClientError => Step::Stop,
+                        };
+                        (step, outcome)
+                    }
+                };
+                if self
+                    .ledger
+                    .settle(ticket, &acc.quota, Utc::now(), outcome)
+                    .is_err()
+                {
+                    return Err(db_error("settle").with_attempts(attempts));
                 }
-                Step::Stop => {
-                    return Err(PoolError::new(
-                        ErrorCode::RequestRejected,
-                        format!("{} rejected the request", acc.provider.name()),
-                    )
-                    .with_attempts(attempts));
+                match step {
+                    Step::Done(()) => return Ok(attempts),
+                    Step::Next => continue 'account,
+                    Step::NextKey => continue,
+                    Step::SkipProvider => {
+                        skip.insert(acc.provider);
+                        continue 'account;
+                    }
+                    Step::Stop => {
+                        return Err(PoolError::new(
+                            ErrorCode::RequestRejected,
+                            format!("{} rejected the request", acc.provider.name()),
+                        )
+                        .with_attempts(attempts));
+                    }
                 }
             }
         }
@@ -387,12 +405,31 @@ impl Pool {
         self.order(|_| true)
             .into_iter()
             .map(|(a, state)| {
-                let s = state.ok_or_else(|| {
+                let mut s = state.ok_or_else(|| {
                     PoolError::new(
                         ErrorCode::DatabaseError,
                         format!("cannot read ledger for {}", a.id),
                     )
                 })?;
+                if s.status == Status::Ok && !a.keys.is_empty() {
+                    // Report an account as blocked only if every known key is blocked.
+                    let mut blocked = vec![];
+                    for secret in &a.keys {
+                        let Some(key) = secret.known() else { break };
+                        let mut keyed = s.clone();
+                        keyed.apply_key(&fingerprint(&a.id, &key));
+                        if keyed.status == Status::Ok {
+                            break;
+                        }
+                        blocked.push(keyed);
+                    }
+                    if blocked.len() == a.keys.len() {
+                        s = blocked
+                            .into_iter()
+                            .min_by_key(|k| k.until.unwrap_or(i64::MAX))
+                            .unwrap();
+                    }
+                }
                 Ok(AccountStatus {
                     account: a.id.clone(),
                     tier: a.tier,

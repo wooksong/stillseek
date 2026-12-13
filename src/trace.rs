@@ -129,7 +129,9 @@ impl Outcome {
             CallErr::Unsupported => (Source::Local, None),
         };
         let reason = match signal {
-            Signal::Exhausted => Failure::QuotaExhausted,
+            Signal::Exhausted | Signal::KeyExhausted | Signal::TopUpRequired => {
+                Failure::QuotaExhausted
+            }
             Signal::RateLimited(_) => Failure::RateLimited,
             Signal::AuthFailed => Failure::KeyRejected,
             Signal::ClientError => Failure::RequestRejected,

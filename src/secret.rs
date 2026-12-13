@@ -57,6 +57,14 @@ impl Secret {
         Self::new(Source::Plain(key.into()))
     }
 
+    /// Local status must never run key_cmd or open a credential store.
+    pub fn known(&self) -> Option<String> {
+        if let Source::Plain(k) = &self.source {
+            return Some(k.clone());
+        }
+        self.cache.try_lock().ok()?.as_ref()?.as_ref().ok().cloned()
+    }
+
     pub async fn get(&self) -> Result<String, String> {
         if let Source::Plain(k) = &self.source {
             return Ok(k.clone());

@@ -45,9 +45,8 @@ pub async fn fetch(c: &Ctx<'_>, url: &str) -> Result<Out<Page>, CallErr> {
 
 pub fn classify(e: &CallErr) -> Signal {
     match e {
-        CallErr::Http {
-            status: 432 | 433, ..
-        } => Signal::Exhausted,
+        CallErr::Http { status: 432, .. } => Signal::KeyExhausted,
+        CallErr::Http { status: 433, .. } => Signal::Exhausted,
         CallErr::Http {
             status,
             retry_after,

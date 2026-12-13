@@ -81,12 +81,19 @@ async fn exhaustion_survives_restart_in_both_directions() {
 
     // Each client now opens the database written by the other interface.
     let next = mcp_search(&cli_first, true).await;
-    assert_eq!(next, mcp_first.cli(&["search", QUERY], true).await);
+    // Backoff runs from each independent response, not a calendar boundary.
+    let other = mcp_first.cli(&["search", QUERY], true).await;
+    let mut comparable = other.clone();
+    comparable["attempts"][0]["until"] = next["attempts"][0]["until"].clone();
+    assert_eq!(next, comparable);
     assert_eq!(next["attempts"][0]["outcome"], "skipped");
     assert_eq!(next["attempts"][0]["reason"], "quota_exhausted");
     assert_eq!(next["attempts"][0]["source"], "cached_state");
     let rows = status(&cli_first).await;
-    assert_eq!(rows, status(&mcp_first).await);
+    let mut other_rows = status(&mcp_first).await;
+    assert_eq!(other_rows[0]["until"], other["attempts"][0]["until"]);
+    other_rows[0]["until"] = rows[0]["until"].clone();
+    assert_eq!(rows, other_rows);
     assert_eq!(rows[0]["status"], "exhausted");
     assert!(rows[0]["until"].is_string());
     assert_eq!(rows[0]["until"], next["attempts"][0]["until"]);
@@ -342,4 +349,64 @@ async fn failed_reservations_and_settlements_are_not_exhaustion() {
         client.close().await;
     }
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn restrictions_follow_the_credential_and_shared_limits_follow_the_account() {
+    use wiremock::matchers::header;
+    for code in [401, 432, 433] {
+        let server = MockServer::start().await;
+        Mock::given(header("authorization", "Bearer first"))
+            .respond_with(ResponseTemplate::new(code))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(header("authorization", "Bearer second"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results":[{"title":"ok","url":"https://example.org"}]
+            })))
+            .expect(if code == 433 { 0 } else { 2 })
+            .mount(&server)
+            .await;
+        let cfg = format!(
+            "[[account]]\nprovider='tavily'\nkey='first'\nkey_cmd='echo second'\nbase_url='{}'",
+            server.uri()
+        );
+        let f = Fixture::new(&cfg);
+        let first = f.cli(&["search", QUERY], code != 433).await;
+        assert_eq!(first["attempts"][0]["http_status"], code);
+        let next = mcp_search(&f, code != 433).await;
+        assert_eq!(next["attempts"][0]["outcome"], "skipped");
+        if code != 433 {
+            assert_eq!(next["attempts"][1]["outcome"], "success");
+            assert_eq!(status(&f).await[0]["used"], 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn replacing_a_rejected_key_reopens_an_account_without_sql_edits() {
+    let server = MockServer::start().await;
+    Mock::given(path("/search"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cfg = format!(
+        "[[account]]\nprovider='tavily'\nkey='before'\nbase_url='{}'",
+        server.uri()
+    );
+    let f = Fixture::new(&cfg);
+    f.cli(&["search", QUERY], false).await;
+    assert_eq!(status(&f).await[0]["status"], "disabled");
+    assert_eq!(
+        mcp_search(&f, false).await["attempts"][0]["reason"],
+        "disabled"
+    );
+    std::fs::write(
+        f.0.path().join("config.toml"),
+        cfg.replace("before", "after"),
+    )
+    .unwrap();
+    assert_eq!(status(&f).await[0]["status"], "ok");
 }

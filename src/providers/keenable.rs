@@ -81,7 +81,8 @@ pub fn classify(e: &CallErr) -> Signal {
             Signal::Transient
         }
         _ if code == "invalid_api_key" => Signal::AuthFailed,
-        (_, "billing_error") | (402, _) => Signal::Exhausted,
+        (402, _) if code == "insufficient_credits" => Signal::TopUpRequired,
+        (402, _) => Signal::Exhausted,
         (_, "authentication_error") => Signal::AuthFailed,
         (429, _) if code == "public_domain_requires_api_key" => Signal::ClientError,
         (429, _) => Signal::RateLimited(
