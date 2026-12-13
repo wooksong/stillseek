@@ -27,13 +27,15 @@ StillSeek supports 12 search providers, five content extraction services and
 direct HTTP fetching. The CLI and MCP server share a SQLite ledger. StillSeek
 returns the first usable response rather than merging results.
 
-- [ ] Verify the standalone build, tests and installation without Pi or the research repository. Record the source revision and compare test results across the split.
-- [ ] Keep formatting changes separate from feature work. Run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` in CI without provider credentials.
-- [ ] Start with Linux, then add macOS and Windows builds and tests. Document which keyring and shell integrations have been tested on each OS.
+- [x] Build, test and install from a standalone checkout without Pi or the research repository. All 35 Linux tests from `learn-deep-research/search-pool` at `56df09f` passed before and after the split. StillSeek adds four regression tests for the ledger, Firecrawl and Keenable.
+- [x] Keep formatting in a separate commit. [CI](.github/workflows/ci.yml) runs `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` without provider credentials.
+- [x] Check Linux, macOS and Windows. The [platform notes](README.md#keeping-keys-out-of-the-config-file) distinguish shell tests from keyring builds. CI does not test access to a user's credential store.
 
-**Acceptance test:** Run CI from a clean checkout with no personal config,
-keys or existing database. Install with `cargo install --locked --path .`
-and run `stillseek --help`.
+**Passed on 2026-12-13 UTC:** [CI run 49073531975](https://github.com/wooksong/stillseek/actions/runs/49073531975)
+started from a clean checkout on each OS, installed with `cargo install --locked --path .`
+into an isolated directory and ran the installed `stillseek --help`. Linux and
+Windows passed 39 tests each. macOS passed 40, including a quoting test for
+`security -i`.
 
 ## M1 · CLI and MCP interfaces for Pi
 

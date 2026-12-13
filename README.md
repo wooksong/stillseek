@@ -217,9 +217,8 @@ stillseek key set tavily       # prompts without echo
 stillseek key set tavily:work  # for label = "work"
 ```
 
-`stillseek key rm tavily` removes the default entry. StillSeek uses Keychain
-on macOS, Credential Manager on Windows and Secret Service on Linux. The
-Linux keyring usually needs an unlocked desktop session.
+`stillseek key rm tavily` removes the default entry. On Linux the keyring
+usually needs an unlocked desktop session.
 
 On a headless machine, `key_cmd` can read from a password manager instead:
 
@@ -227,9 +226,19 @@ On a headless machine, `key_cmd` can read from a password manager instead:
 key_cmd = "op read op://Dev/Tavily/credential"
 ```
 
-StillSeek runs the command through `sh -c` (PowerShell on Windows) with
-stdin closed. Print only the key to stdout. Keep secrets out of stderr,
-which can appear in error messages. Only use config files you trust.
+StillSeek runs `key_cmd` with stdin closed. Print only the key to stdout.
+Keep secrets out of stderr, which can appear in error messages. Only use
+config files you trust.
+
+| OS | `key_cmd` shell | `keyring` backend |
+|---|---|---|
+| Linux | `sh -c` | Secret Service |
+| macOS | `sh -c` | Keychain via `/usr/bin/security` |
+| Windows | Windows PowerShell (`powershell.exe`) | Credential Manager |
+
+CI exercises each shell with dummy output, including empty output and command
+failures. It builds the keyring backends but does not read or write real
+credentials. The macOS tests also check quoting for `security -i`.
 
 Keyring and command lookups happen on first use. A running server caches
 successful lookups until it exits and failed lookups for five minutes.
@@ -263,9 +272,12 @@ fallback. MCP clients can read the full `attempts` array in
 ## Development
 
 ```sh
-cargo test --locked
+cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
 
+[CI](.github/workflows/ci.yml) runs these checks on Linux, macOS and Windows,
+installs the CLI from the checkout and runs the installed `stillseek --help`.
 The test suite needs no API keys. The [release roadmap](ROADMAP.md) lists
 planned work and [results from tests against real provider APIs](ROADMAP.md#live-checks).
