@@ -386,21 +386,28 @@ impl Pool {
         Ok(attempts)
     }
 
-    pub fn status(&self) -> Vec<AccountStatus> {
+    pub fn status(&self) -> Result<Vec<AccountStatus>, PoolError> {
         self.order(|_| true)
             .into_iter()
-            .filter_map(|(a, s)| s.map(|s| (a, s)))
-            .map(|(a, s)| AccountStatus {
-                account: a.id.clone(),
-                tier: a.tier,
-                used: s.used,
-                remaining: s.remaining,
-                status: status_word(&s.status).into(),
-                until: s
-                    .until
-                    .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-                    .map(|t| t.to_rfc3339()),
-                note: s.note,
+            .map(|(a, state)| {
+                let s = state.ok_or_else(|| {
+                    PoolError::new(
+                        ErrorCode::DatabaseError,
+                        format!("cannot read ledger for {}", a.id),
+                    )
+                })?;
+                Ok(AccountStatus {
+                    account: a.id.clone(),
+                    tier: a.tier,
+                    used: s.used,
+                    remaining: s.remaining,
+                    status: status_word(&s.status).into(),
+                    until: s
+                        .until
+                        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                        .map(|t| t.to_rfc3339()),
+                    note: s.note,
+                })
             })
             .collect()
     }

@@ -109,7 +109,10 @@ impl Server {
         and whether it is exhausted, cooling down or disabled."
     )]
     async fn pool_status(&self) -> Result<CallToolResult, McpError> {
-        let rows = self.pool.status();
+        let rows = match self.pool.status() {
+            Ok(rows) => rows,
+            Err(e) => return Ok(pool_error(e)),
+        };
         Ok(success(
             serde_json::to_string_pretty(&rows).unwrap_or_default(),
             serde_json::json!({"accounts": rows}),

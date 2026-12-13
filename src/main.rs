@@ -202,7 +202,10 @@ async fn main() -> Result<()> {
         },
         Cmd::Key { .. } => unreachable!("handled before the config is read"),
         Cmd::Status { json } => {
-            let rows = pool.status();
+            let rows = match pool.status() {
+                Ok(rows) => rows,
+                Err(e) => return exit_err(e, json),
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else {

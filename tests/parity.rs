@@ -286,3 +286,20 @@ async fn startup_distinguishes_configuration_and_database_failures() {
         );
     }
 }
+
+#[tokio::test]
+async fn status_does_not_hide_an_unreadable_account() {
+    let fixture = Fixture::new("[[account]]\nprovider = 'tavily'\nkey = 'dummy'");
+    let mut client = fixture.mcp().await;
+    let db = rusqlite::Connection::open(fixture.0.path().join("ledger.db")).unwrap();
+    // Opening SQLite succeeds, but the account query fails.
+    db.execute_batch("ALTER TABLE account RENAME COLUMN used TO incompatible")
+        .unwrap();
+    let error = fixture.cli(&["status"], false).await;
+    assert_eq!(error["code"], "database_error");
+    assert_eq!(
+        client.call("pool_status", json!({}), false).await["structuredContent"],
+        error
+    );
+    client.close().await;
+}

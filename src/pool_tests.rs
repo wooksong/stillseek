@@ -219,7 +219,7 @@ async fn one_firecrawl_credit_skips_search_but_still_allows_fetch() {
         })
     );
     assert!(server.received_requests().await.unwrap().is_empty());
-    assert_eq!(p.status()[0].status, "ok");
+    assert_eq!(p.status().unwrap()[0].status, "ok");
 
     Mock::given(method("POST"))
         .and(path("/v2/scrape"))
@@ -238,7 +238,7 @@ async fn one_firecrawl_credit_skips_search_but_still_allows_fetch() {
         .unwrap();
     assert_eq!(out.provider, "firecrawl");
     assert_eq!(out.page.content, "single page");
-    assert_eq!(p.status()[0].remaining, Some(0));
+    assert_eq!(p.status().unwrap()[0].remaining, Some(0));
 }
 
 #[tokio::test]
