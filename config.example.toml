@@ -16,8 +16,9 @@
 # tier: lower is tried first. Within a tier, the account with more quota left goes first.
 # Leave tier out to use the provider's default (shown on each line).
 #
-# Free-tier numbers below are from public pages as of 2026-12. Check your own
-# dashboard and set amount to what it says.
+# These are example local limits, not free-tier or billing guarantees.
+# Firecrawl: estimated credits. Other providers: request units, never dollars.
+# status --refresh reads provider snapshots without resetting these counters.
 
 [[account]]
 provider = "keenable"          # default tier 1

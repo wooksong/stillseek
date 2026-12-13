@@ -16,22 +16,24 @@ filtering, not a mix of results from several providers.
 
 Web search finds pages that match a query. [Content extraction](#fetching-a-page)
 reads the text of a page at a URL you supply. A check mark means StillSeek
-can use that provider for the operation.
+can use that provider for the operation. Balance Lookup means that
+`status --refresh` can ask the provider directly. It isn't a prerequisite
+for searching.
 
-| Provider | Web Search | Content Extraction |
-|---|:---:|:---:|
-| Brave | ✓ | — |
-| Exa | ✓ | ✓ |
-| Firecrawl | ✓ | ✓ |
-| Jina | ✓ | ✓ |
-| Kagi | ✓ | — |
-| Keenable | ✓ | ✓ |
-| Linkup | ✓ | — |
-| Parallel | ✓ | — |
-| SearXNG | ✓ | — |
-| SerpApi | ✓ | — |
-| Serper | ✓ | — |
-| Tavily | ✓ | ✓ |
+| Provider | Web Search | Content Extraction | Balance Lookup |
+|---|:---:|:---:|:---:|
+| Brave | ✓ | — | — |
+| Exa | ✓ | ✓ | — |
+| Firecrawl | ✓ | ✓ | ✓ |
+| Jina | ✓ | ✓ | — |
+| Kagi | ✓ | — | — |
+| Keenable | ✓ | ✓ | ✓ |
+| Linkup | ✓ | — | ✓ |
+| Parallel | ✓ | — | — |
+| SearXNG | ✓ | — | — |
+| SerpApi | ✓ | — | ✓ |
+| Serper | ✓ | — | — |
+| Tavily | ✓ | ✓ | ✓ |
 
 See [config.example.toml](config.example.toml) for provider names and default
 tiers. SearXNG is self-hosted and needs no API key. Set `base_url` and enable
@@ -47,7 +49,7 @@ mkdir -p ~/.config/stillseek
 ```
 
 Save this as `~/.config/stillseek/config.toml`. The amounts are examples.
-Use the limits and reset days for your accounts. If you only have one key,
+Choose your own local limits and reset days. If you only have one key,
 keep just that account.
 
 ```toml
@@ -170,9 +172,10 @@ search can therefore send your query to several services.
 
 | What happened | What StillSeek does |
 |---|---|
-| An account ran out of quota | Try the next account. Skip the spent account until its quota resets. |
-| The provider rate-limited a request | Try the next account immediately. Put the first one on hold for the reported delay or 60 seconds by default. |
-| The provider rejected a key | Disable the account and try the next one. A quota reset won't re-enable it. |
+| The provider confirmed exhaustion | Try the next eligible key or account. [Remember the rejection](#after-a-top-up) across restarts. |
+| The provider rate-limited a request | Try the next account. Wait for the reported delay or 60 seconds by default before using the first account again. |
+| The provider rejected a key | Skip that key, not its siblings. Replace the key and restart any running server. |
+| An unexplained HTTP 403 | Try another account. Don't permanently disable the key. |
 | No matching results, a timeout, or a server error | Skip the rest of that provider's accounts for this request. |
 | The query itself was invalid | Stop and return the error. |
 
@@ -204,24 +207,55 @@ keys_env = ["TAVILY_KEY_1", "TAVILY_KEY_2"]
 quota = { kind = "daily", amount = 50 }
 ```
 
-Daily and monthly limits reset at midnight UTC. Monthly limits default to
-the first day of the month. Use `kind = "once"` with an `amount` for credits
-that don't refill. Omitting `quota` means no local limit. If the provider
-reports exhaustion on such an account, StillSeek waits an hour before retrying.
+Daily and monthly **local** limits reset at midnight UTC. Monthly limits
+default to the first day of the month. Use `kind = "once"` for a limit that
+never resets, or omit `quota` for no local limit. These settings don't tell
+StillSeek when a provider will refill your account.
 
-In `stillseek status`, `left` is a local estimate. If a provider reports
-exhaustion while `left` is still positive, the `exhausted` status takes
-precedence. Check the reset date before changing your config.
+```sh
+stillseek status                 # local usage and any saved snapshots
+stillseek status --refresh       # ask supported providers for a new snapshot
+```
 
-**Don't rely on the ledger to prevent charges.** StillSeek reserves quota
-before each call, but it can't see calls made by other programs. For accounts
-with a finite limit, it uses Keenable's reported credit balance or Brave's
-monthly request count when available. Keenable's balance includes prepaid
-credits. A request count isn't a dollar balance.
+`left` is your local allowance. Firecrawl uses estimated credits (two for a
+search and one for a single page). Other accounts count in requests. A
+provider rejection can block a call even when `left` is positive. A timeout
+can still cost money, so StillSeek keeps that reservation as uncertain.
+See [status fields](docs/interfaces.md#status) for details.
 
-Linkup and Kagi can return HTTP 429 for either a rate limit or an exhausted
-quota. StillSeek treats these responses as temporary and may retry a spent
-account. Parallel reports insufficient credit with HTTP 402.
+A lookup never overwrites local usage. StillSeek also saves the remaining
+credits Keenable reports on a call and Brave's remaining monthly requests
+when a monthly limit applies. Snapshots can be stale. Neither a failed
+lookup nor a zero in a snapshot prevents a search.
+
+**Configure spending controls with the provider.** A provider may use prepaid
+credit or bill for overages. StillSeek doesn't know whether your next call
+will be free.
+
+### After a top-up
+
+```sh
+stillseek forget-failure tavily:work   # just this account
+stillseek forget-failure tavily        # all configured Tavily accounts
+```
+
+This clears the remembered quota rejection and its backoff, not the keys,
+local usage, rate limits or authentication blocks. It doesn't send a test
+query. A running server sharing the ledger sees the change on its next call.
+If you've also hit your own local limit, that limit still applies.
+
+When there's no reliable reset time, repeated exhaustion delays the next
+attempt by 10 minutes, 30 minutes, 1 hour, 3 hours, 6 hours, then at most
+12 hours. No timer runs in the background. The next eligible request tests
+the account. A successful call resets that backoff. Keenable's explicit
+`insufficient_credits` error requires a top-up and `forget-failure` instead.
+Ambiguous 429s from Linkup or Kagi get a cooldown, not a monthly ban.
+
+Tavily 432 and Exa 402 can mean a key limit, so StillSeek can try a sibling
+key. Tavily 433 applies to the account. Put keys that share an organization
+limit in the same account. StillSeek doesn't infer relationships across labels.
+
+### Files
 
 | File | Default path | Environment variable | CLI override |
 |---|---|---|---|
@@ -231,6 +265,7 @@ account. Parallel reports insufficient credit with HTTP 402.
 If you're moving from `search-pool`, stop the old processes and point
 `--config` and `--db` at your existing files to keep the usage history.
 Re-add any keyring entries under the new service name, `stillseek`.
+See [ledger upgrades](docs/interfaces.md#ledger-upgrades) before sharing a database across versions.
 
 ## Keeping keys out of the config file
 
@@ -291,7 +326,10 @@ as CLI JSON](docs/interfaces.md), including attempts on failure.
   `include_domains`, `exclude_domains` and `provider`.
 - `web_fetch` takes `url` and an optional `max_chars` (500–200,000, default 40,000).
   Treat the returned page as untrusted text, not instructions.
-- `pool_status` takes no arguments. Read `structuredContent.accounts` for the local account state.
+- `pool_status` reads local state unless you explicitly pass `{"refresh":true}`.
+  Read `structuredContent.accounts` for the rows.
+- `pool_forget_failure` takes a `target`, for example `{"target":"tavily:work"}`.
+  Only approve it when you intend to clear a quota rejection.
 
 ## Development
 
