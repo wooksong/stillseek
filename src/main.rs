@@ -16,7 +16,7 @@ mod trace;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use input::{FetchArgs, SearchArgs};
-use pool::Pool;
+use pool::{ErrorCode, Pool, PoolError};
 use std::path::PathBuf;
 
 /// Spread web searches over many search APIs and keys, by remaining quota.
@@ -88,6 +88,24 @@ enum KeyCmd {
     Rm { account: String },
 }
 
+fn open_pool(cli: &Cli) -> Result<Pool, PoolError> {
+    let path = cli
+        .config
+        .clone()
+        .unwrap_or_else(config::default_config_path);
+    // Don't print the TOML parser's source excerpt: it can include a key.
+    let accounts =
+        config::load(&path).map_err(|e| PoolError::new(ErrorCode::ConfigError, e.to_string()))?;
+    let db = cli.db.clone().unwrap_or_else(config::default_db_path);
+    let ledger = ledger::Ledger::open(&db).map_err(|_| {
+        PoolError::new(
+            ErrorCode::DatabaseError,
+            format!("cannot open ledger {}", db.display()),
+        )
+    })?;
+    Ok(Pool::new(accounts, ledger))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // stdout carries MCP messages; logs go to stderr only.
@@ -103,9 +121,21 @@ async fn main() -> Result<()> {
     if let Cmd::Key { action } = &cli.cmd {
         return key_cmd(action);
     }
-    let accounts = config::load(&cli.config.unwrap_or_else(config::default_config_path))?;
-    let ledger = ledger::Ledger::open(&cli.db.unwrap_or_else(config::default_db_path))?;
-    let pool = Pool::new(accounts, ledger);
+    let pool = match open_pool(&cli) {
+        Ok(pool) => pool,
+        Err(e) => match &cli.cmd {
+            // No MCP session exists yet. Keep stdout exclusively for JSON-RPC.
+            Cmd::Serve => {
+                eprintln!("{}", serde_json::to_string(&e)?);
+                std::process::exit(1);
+            }
+            Cmd::Search { output, .. } | Cmd::Fetch { output, .. } => {
+                return exit_err(e, output.json);
+            }
+            Cmd::Status { json } => return exit_err(e, *json),
+            Cmd::Key { .. } => unreachable!("handled before opening the pool"),
+        },
+    };
 
     match cli.cmd {
         Cmd::Serve => {
@@ -193,7 +223,7 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn exit_err(e: pool::PoolError, json: bool) -> Result<()> {
+fn exit_err(e: PoolError, json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(&e)?);
     } else {

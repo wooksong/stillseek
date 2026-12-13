@@ -264,3 +264,25 @@ async fn fetch_limits_count_characters_in_both_transports() {
     }
     client.close().await;
 }
+
+#[tokio::test]
+async fn startup_distinguishes_configuration_and_database_failures() {
+    let bad_config = Fixture::new("key = 'never-print-this-line' ???");
+    let bad_db = Fixture::new("");
+    std::fs::create_dir(bad_db.0.path().join("ledger.db")).unwrap();
+    for (fixture, code) in [(&bad_config, "config_error"), (&bad_db, "database_error")] {
+        let error = fixture.cli(&["status"], false).await;
+        assert_eq!(error["code"], code);
+        assert_eq!(error["attempts"], json!([]));
+        assert!(!error.to_string().contains("never-print-this-line"));
+        assert_eq!(fixture.cli(&["search", "wal"], false).await, error);
+        assert_eq!(fixture.cli(&["fetch", PAGE], false).await, error);
+        let output = fixture.command().arg("serve").output().await.unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            error
+        );
+    }
+}

@@ -37,6 +37,8 @@ pub struct FetchOut {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    ConfigError,
+    DatabaseError,
     InvalidInput,
     NoAccount,
     NoResults,
