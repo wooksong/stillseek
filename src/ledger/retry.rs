@@ -45,6 +45,10 @@ pub(super) fn active(db: &Connection, id: &str, now: i64) -> Result<Vec<Restrict
 }
 
 impl State {
+    pub fn is_disabled(&self, key: &[u8]) -> bool {
+        self.holds.iter().any(|h| h.disabled && h.scope == key)
+    }
+
     pub fn apply_key(&mut self, key: &[u8]) {
         if self.status != Status::Ok {
             return;

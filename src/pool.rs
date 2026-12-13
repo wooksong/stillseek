@@ -506,9 +506,7 @@ impl Pool {
             let Ok(key) = secret.get().await else {
                 continue;
             };
-            let mut keyed = state.clone();
-            keyed.apply_key(&fingerprint(&a.id, &key));
-            if keyed.status == Status::Disabled {
+            if state.is_disabled(&fingerprint(&a.id, &key)) {
                 continue;
             }
             let serial = self.ledger.begin_lookup(&a.id).map_err(db_error)?;

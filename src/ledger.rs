@@ -361,22 +361,27 @@ fn load(conn: &Connection, id: &str, quota: &Quota, now: DateTime<Utc>) -> Resul
         params![id, period_key],
     )?;
     conn.execute("INSERT OR IGNORE INTO meter(id) VALUES (?1)", [id])?;
-    let row: Option<Row> = conn
-        .query_row(
-            "SELECT period, used, status, until, note FROM account WHERE id = ?1",
-            params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .optional()?;
-    let (stored_period, mut used, mut status, mut until, mut note) =
-        row.expect("row inserted above");
+    let (stored_period, mut used, mut status, mut until, mut note): Row = conn.query_row(
+        "SELECT period,used,status,until,note FROM account WHERE id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    anyhow::ensure!(used >= 0, "invalid local usage");
+    // M1 could disable an entire account for a bare 403 and did not record
+    // which credential failed. Give it one fresh validation after a short wait.
+    if status == "disabled" {
+        status = "cooldown".into();
+        until = Some(now.timestamp() + 60);
+        note = Some("legacy credential needs revalidation".into());
+        set_status(conn, id, &status, until, note.as_deref())?;
+    }
 
-    // New period: the quota refilled. Disabled (bad key) stays disabled.
+    // Only local usage rolls over. Provider restrictions have their own deadlines.
     if stored_period != period_key {
         used = 0;
         conn.execute("DELETE FROM pending WHERE id=?1", [id])?;
         conn.execute("UPDATE meter SET requests=0,uncertain=0 WHERE id=?1", [id])?;
-        if status != "disabled" && status != "cooldown" {
+        if status == "exhausted" && note.as_deref() == Some(LOCAL_EXHAUSTION) {
             status = "ok".into();
             until = None;
             note = None;
@@ -404,12 +409,21 @@ fn load(conn: &Connection, id: &str, quota: &Quota, now: DateTime<Utc>) -> Resul
     let status = match status.as_str() {
         "exhausted" => Status::Exhausted,
         "cooldown" => Status::Cooldown,
-        "disabled" => Status::Disabled,
-        _ => Status::Ok,
+        "ok" => Status::Ok,
+        _ => anyhow::bail!("unrecognized ledger status"),
     };
-    let (requests,uncertain,data)=conn.query_row(
-        "SELECT requests, uncertain + COALESCE((SELECT SUM(cost) FROM pending WHERE id=?1),0),balances FROM meter WHERE id=?1",
-        [id], |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?;
+    let (requests, uncertain, data) = conn.query_row(
+        "SELECT requests, uncertain + COALESCE((SELECT SUM(cost) FROM pending WHERE id=?1),0),
+                balances FROM meter WHERE id=?1",
+        [id],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
+    )?;
     let mut state = State {
         holds: retry::active(conn, id, now.timestamp())?,
         requests: requests.try_into()?,
@@ -568,6 +582,25 @@ mod tests {
                 .is_none()
         );
         book(&l, 1, now + chrono::Duration::days(1));
+    }
+
+    #[test]
+    fn upgrade_keeps_usage_and_avoids_permanent_anonymous_key_blocks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE account(id TEXT PRIMARY KEY, period TEXT NOT NULL,
+          used INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'ok', until INTEGER,note TEXT);
+          INSERT INTO account VALUES('a','-',2,'disabled',NULL,'old key');
+          INSERT INTO account VALUES('b','-',1,'exhausted',NULL,'provider rejected');").unwrap();
+        let l = Ledger::init(conn).unwrap();
+        let now = at(2026, 12, 11);
+        let q = Quota::Once { amount: 5 };
+        assert_eq!(l.state("a", &q, now).unwrap().status, Status::Cooldown);
+        assert_eq!(l.forget_failure(&["a", "b"]).unwrap(), ["b"]);
+        let a = l
+            .state("a", &q, now + chrono::Duration::seconds(61))
+            .unwrap();
+        assert_eq!((a.status, a.used, a.requests), (Status::Ok, 2, 0));
+        assert_eq!(l.state("b", &q, now).unwrap().used, 1);
     }
 
     #[test]
