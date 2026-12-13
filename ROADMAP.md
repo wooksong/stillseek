@@ -88,6 +88,8 @@ spending controls with the provider.
 - [ ] Retry rate-limited accounts after the cooldown. If HTTP 429 can mean either insufficient credit or too many concurrent calls, as with Linkup, try the next provider without blocking the first until the end of the month.
 - [ ] Compare cost and balance only when the balance is current and the units and scope match. A request that costs too much must not block a cheaper one. Show why the CLI or MCP skipped a request or why an actual call failed.
 
+- [ ] After a top-up, let users clear the quota backoff and consecutive exhaustion count for a provider (`tavily`) or one account (`tavily:personal`). Use `stillseek forget-failure` in the CLI, `pool.forget_failure()` in Rust and `pool_forget_failure` in MCP. Make no network call. Keep provider rate limits, authentication blocks, local usage and configured limits intact.
+
 ### M2.3 · Optional balance lookup
 
 - [ ] Keep `status` local. Add `status --refresh` for accounts that support a lookup. Otherwise use information from search and extraction responses when available. A failed lookup or stale balance does not prove exhaustion.
