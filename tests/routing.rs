@@ -234,3 +234,36 @@ async fn invalid_queries_never_fall_through_to_another_provider() {
     assert_eq!(status(&cli).await, status(&mcp).await);
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn extraction_keeps_the_url_and_reports_only_the_providers_called() {
+    const PAGE: &str = "https://192.0.2.1/wal";
+    let server = MockServer::start().await;
+    Mock::given(path("/extract"))
+        .and(body_partial_json(json!({"urls":[PAGE]})))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1/fetch"))
+        .and(body_partial_json(json!({"urls":[PAGE]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results":[{"url":PAGE,"content":"Checkpoint"}]
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let cli = Fixture::new(&config(&server));
+    let mcp = Fixture::new(&config(&server));
+    let mut client = mcp.mcp().await;
+    let fetch = cli.cli(&["fetch", PAGE], true).await;
+    let response = client.call("web_fetch", json!({"url":PAGE}), true).await;
+    client.close().await;
+    assert_eq!(response["structuredContent"], fetch);
+    assert_eq!(fetch["page"]["content"], "Checkpoint");
+    assert_eq!(fetch["attempts"][0]["http_status"], 503);
+    assert_eq!(fetch["attempts"][1]["account"], "keenable:default");
+    assert_eq!(fetch["attempts"][1]["outcome"], "success");
+    assert_eq!(status(&cli).await, status(&mcp).await);
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
