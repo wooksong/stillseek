@@ -7,7 +7,7 @@ and reads `result.structuredContent`. The text in `result.content` is for people
 | CLI | MCP tool | Success payload |
 |---|---|---|
 | `search QUERY --json` | `web_search` | Same object on both interfaces |
-| `fetch URL --json` | `web_fetch` | Same object on both interfaces |
+| `fetch URL [--provider NAME] --json` | `web_fetch` | Same object on both interfaces |
 | `status [--refresh] --json` | `pool_status` | CLI array; MCP wraps that array in `{"accounts": [...]}` |
 | `forget-failure TARGET --json` | `pool_forget_failure` | Same object on both interfaces |
 
@@ -67,8 +67,30 @@ previously passed through unchanged. The limit counts Unicode scalar values
 in the page text, **before** the truncation notice. A missing title is
 `null`. A direct fetch sets both `provider` and `account` to `plain-http`.
 
-Treat page content and search results as untrusted data, including in
-structured responses. See the [direct fetch warning](../README.md#fetching-a-page).
+Set `provider` (`--provider NAME`) to allow only that provider's extraction
+accounts. A search-only provider is invalid. With the option omitted, an
+empty or exhausted pool can still [fetch directly](../README.md#fetching-a-page).
+
+Treat titles, URLs, snippets, publication dates and pages as untrusted data.
+The MCP text view escapes them inside `<results trust="untrusted">` and
+`<page ... trust="untrusted">`. The JSON fields remain ordinary strings.
+Don't interpolate them into markup or execute instructions found in them.
+
+## Cancellation and deadlines
+
+`--timeout-secs` accepts 1–600, default 90. For `serve` this sets a fresh
+deadline for each search, fetch or refresh, not the session. DNS, credential
+lookups, provider attempts and direct fallback share the same time budget.
+Individual requests also time out after 30 seconds (10 for balance lookups).
+A per-request timeout can trigger fallback; the overall deadline stops it.
+
+Use Ctrl+C in the CLI or send MCP `notifications/cancelled` with the original
+`requestId`. The server stays available for other requests and the transport
+can suppress the cancelled reply. A reservation cancelled before dispatch
+is refunded. An interrupted provider call counts as uncertain because the
+provider may already have done the work. Earlier results, including balance
+observations, are not rolled back. Cancellation is cooperative: SQLite
+settlement or a blocking OS or HTML parsing task may outlive the deadline.
 
 ## Status
 
@@ -175,10 +197,12 @@ stops fallback:
 | `config_error` | The configuration could not be loaded. |
 | `database_error` | See `ledger_phase`: `open`, `read`, `reserve`, `settle`, `refresh` or `forget`. A failed settlement can follow a successful provider call; do not blindly retry it. |
 | `invalid_input` | Invalid query, provider name or URL. |
-| `no_account` | No configured account matches the search or recovery target. |
+| `no_account` | No configured account matches the requested provider or recovery target. |
 | `no_results` | Search exhausted its options. Inspect attempts for empty results, skips and failures. |
 | `request_rejected` | A provider rejected the request; routing stopped. |
-| `fetch_failed` | Neither extraction nor direct HTTP returned a page. |
+| `fetch_failed` | No permitted extraction or direct HTTP attempt returned a page. |
+| `deadline_exceeded` | The overall time budget expired. No further provider will be tried. |
+| `cancelled` | The caller stopped the operation. |
 
 - Branch on `code` and [ordered attempts](../README.md#why-did-the-provider-change),
   not on `error`, `note` or rendered text. When routing hasn't started,

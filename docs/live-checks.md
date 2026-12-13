@@ -1,0 +1,59 @@
+# Release checks against provider accounts
+
+Normal tests use mock servers. Run the rehearsal with
+`cargo test --locked --test live`. The one real test is ignored, even if
+keys are present. A passing rehearsal is not a live verification.
+
+## Before sending a request
+
+1. Get the account owner's approval for **one** provider. Confirm available
+   free credits, no card requirement and the account's billing settings in
+   the dashboard. Don't proceed if the next two operations might draw on
+   paid credit or if you cannot confirm the terms. Pause other activity
+   on that account so balance changes can be attributed to the test.
+2. Approve at most **five API requests**: one search, one single-page
+   extraction and three read-only lookups (before, between and after).
+   This is a call count, not a spending guarantee. The test does not retry.
+3. Set only the selected key in the shell using a secret manager. Never put
+   it in the command line, the repository, a CI variable or a test report.
+
+| Provider | Key variable | Lookup | Evidence checked |
+|---|---|---|---|
+| Tavily | `TAVILY_API_KEY` | `/usage` | Plan balance down one credit after each operation. |
+| Keenable | `KEENABLE_API_KEY` | `/v1/billing` | Organization USD down after each operation; per-page remaining credits one below the search response. |
+| Firecrawl | `FIRECRAWL_API_KEY` | `/v2/team/credit-usage` | Team balance down two credits for search and one for extraction. |
+
+## Run one check
+
+From a clean checkout, record `git rev-parse HEAD`. For example, after
+approval for Tavily, run this in a POSIX shell:
+
+```sh
+STILLSEEK_LIVE_APPROVAL=tavily:1-search:1-fetch:3-lookups \
+  cargo test --locked --test live release_check -- --ignored --exact --nocapture
+```
+
+For the other providers, substitute `keenable` or `firecrawl` before the
+first colon. Scope the approval to one invocation. Don't export it.
+
+[The probe](../tests/live.rs) starts the CLI with a temporary config, one
+key supplied through the environment and a new SQLite ledger. It uses
+the default provider endpoint, not a configured proxy. Each operation
+must have a single successful attempt with the selected provider.
+Extraction cannot fall back to direct HTTP. The probe checks three
+search results and the URL and text of the SQLite WAL article. It checks
+local request counts, usage and uncertainty before and after refreshing.
+
+## Record the result
+
+Record UTC date, revision, provider, search and extraction results, cost
+units, lookup source and any discrepancy in the
+[release log](../ROADMAP.md#live-checks). Don't paste raw replies, account
+identifiers, keys or balances. Local units for Keenable and Tavily are
+requests, not money. A decrease in USD doesn't identify the funding source.
+
+The probe waits eight seconds before each post-call lookup. Usage can lag
+longer. Mark the run **Partial** if a lookup fails or disagrees, the URL
+differs or the dashboard doesn't confirm usage. Check the dashboard before
+authorizing another run. Never force an invalid key or exhaustion against
+a real account. Use [mock routing tests](../tests/routing.rs) instead.

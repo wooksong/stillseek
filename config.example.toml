@@ -1,4 +1,6 @@
 # stillseek config. Copy to ~/.config/stillseek/config.toml
+# Only load trusted files: key_cmd runs in your shell and a base_url override
+# receives this account's queries and credentials, including balance lookups.
 #
 # One [[account]] per account you own. Where its key comes from:
 #   key_from = "keyring"        OS keychain; store it with `stillseek key set <provider>`
