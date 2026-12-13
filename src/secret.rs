@@ -259,9 +259,11 @@ mod tests {
 
     #[tokio::test]
     async fn failing_cmd_reports_stderr_not_stdout_and_is_remembered() {
-        let s = Secret::new(Source::Cmd(
-            "echo half-secret; echo 'vault locked' >&2; exit 3".into(),
-        ));
+        #[cfg(windows)]
+        let cmd = "Write-Output 'half-secret'; [Console]::Error.WriteLine('vault locked'); exit 3";
+        #[cfg(not(windows))]
+        let cmd = "echo half-secret; echo 'vault locked' >&2; exit 3";
+        let s = Secret::new(Source::Cmd(cmd.into()));
         let e = s.get().await.unwrap_err();
         assert!(
             e.contains("vault locked") && !e.contains("half-secret"),
@@ -274,7 +276,8 @@ mod tests {
 
     #[tokio::test]
     async fn empty_output_is_an_error() {
-        assert!(Secret::new(Source::Cmd("true".into())).get().await.is_err());
+        let s = Secret::new(Source::Cmd("exit 0".into()));
+        assert_eq!(s.get().await.unwrap_err(), "key source returned nothing");
     }
 
     #[test]
