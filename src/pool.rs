@@ -93,6 +93,20 @@ pub struct AccountStatus {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct Recovery {
+    pub cleared: Vec<String>,
+}
+
+impl std::fmt::Display for Recovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.cleared.is_empty() {
+            return write!(f, "No quota failures to clear.");
+        }
+        write!(f, "Cleared quota failures for {}.", self.cleared.join(", "))
+    }
+}
+
 enum Step<T> {
     Done(T),
     Next,
@@ -399,6 +413,44 @@ impl Pool {
             }
         }
         Ok(attempts)
+    }
+
+    pub async fn forget_failure(&self, target: &str) -> Result<Recovery, PoolError> {
+        let (provider, label) = target
+            .split_once(':')
+            .map_or((target, None), |(p, l)| (p, Some(l)));
+        let provider = provider.parse::<ProviderId>().map_err(|_| {
+            PoolError::new(
+                ErrorCode::InvalidInput,
+                "expected provider or provider:label",
+            )
+        })?;
+        if label.is_some_and(|s| s.trim().is_empty()) {
+            return Err(PoolError::new(
+                ErrorCode::InvalidInput,
+                "account label cannot be blank",
+            ));
+        }
+        let ids: Vec<_> = self
+            .accounts
+            .iter()
+            .filter(|a| {
+                a.provider == provider
+                    && label.is_none_or(|l| a.id.split_once(':').is_some_and(|(_, name)| name == l))
+            })
+            .map(|a| a.id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return Err(PoolError::new(
+                ErrorCode::NoAccount,
+                "no matching account in config",
+            ));
+        }
+        let cleared = self
+            .ledger
+            .forget_failure(&ids)
+            .map_err(|_| PoolError::new(ErrorCode::DatabaseError, "cannot clear quota failures"))?;
+        Ok(Recovery { cleared })
     }
 
     pub fn status(&self) -> Result<Vec<AccountStatus>, PoolError> {

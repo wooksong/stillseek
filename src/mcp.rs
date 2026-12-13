@@ -1,4 +1,4 @@
-//! The MCP face: three tools over stdio.
+//! StillSeek tools over stdio.
 
 use crate::input::{FetchArgs, SearchArgs};
 use crate::pool::{Pool, PoolError};
@@ -10,6 +10,12 @@ use rmcp::{
     tool, tool_handler, tool_router,
 };
 use std::sync::Arc;
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct ForgetFailure {
+    /// Provider or provider:label.
+    target: String,
+}
 
 #[derive(Clone)]
 pub struct Server {
@@ -100,6 +106,19 @@ impl Server {
                 };
                 success(output, serde_json::json!(out))
             }
+            Err(e) => pool_error(e),
+        })
+    }
+
+    #[tool(
+        description = "Only on explicit user request after a top-up, clear quota failures for a provider or provider:label. Does not send a request, reset local usage, unblock credentials or cancel rate limits."
+    )]
+    async fn pool_forget_failure(
+        &self,
+        Parameters(args): Parameters<ForgetFailure>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(match self.pool.forget_failure(&args.target).await {
+            Ok(out) => success(out.to_string(), serde_json::json!(out)),
             Err(e) => pool_error(e),
         })
     }

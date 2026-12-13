@@ -410,3 +410,95 @@ async fn replacing_a_rejected_key_reopens_an_account_without_sql_edits() {
     .unwrap();
     assert_eq!(status(&f).await[0]["status"], "ok");
 }
+
+#[tokio::test]
+async fn top_up_is_local_selective_and_visible_to_a_running_server() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/search"))
+        .respond_with(
+            ResponseTemplate::new(402).set_body_json(json!({"code":"insufficient_credits"})),
+        )
+        .up_to_n_times(2)
+        .expect(2)
+        .mount(&server)
+        .await;
+    let cfg = ["a", "b"]
+        .map(|label| {
+            format!(
+                "[[account]]\nprovider='keenable'\nlabel='{label}'\nkey='dummy'\nbase_url='{}'\n",
+                server.uri()
+            )
+        })
+        .concat();
+    let f = Fixture::new(&cfg);
+    let mut client = f.mcp().await;
+    f.cli(&["search", QUERY], false).await;
+    let blocked = mcp_search(&f, false).await;
+    assert_eq!(blocked["attempts"][0]["outcome"], "skipped");
+    assert_eq!(status(&f).await[0]["until"], Value::Null);
+    let a = f.cli(&["forget-failure", "keenable:a"], true).await;
+    assert_eq!(a, json!({"cleared":["keenable:a"]}));
+    let rows = client.call("pool_status", json!({}), true).await;
+    assert_eq!(rows["structuredContent"]["accounts"][0]["status"], "ok");
+    assert_eq!(
+        rows["structuredContent"]["accounts"][1]["status"],
+        "exhausted"
+    );
+    let b = client
+        .call("pool_forget_failure", json!({"target":"keenable"}), true)
+        .await;
+    assert_eq!(b["structuredContent"], json!({"cleared":["keenable:b"]}));
+    assert_eq!(
+        f.cli(&["forget-failure", "keenable"], true).await,
+        json!({"cleared":[]})
+    );
+    for target in ["unknown", "keenable:", "keenable:missing"] {
+        assert_eq!(
+            f.cli(&["forget-failure", target], false).await,
+            client
+                .call("pool_forget_failure", json!({"target":target}), false)
+                .await["structuredContent"]
+        );
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    fallback(&server).await;
+    client
+        .call("web_search", json!({"query":QUERY}), true)
+        .await;
+    client.close().await;
+    let rows = status(&f).await;
+    assert_eq!(rows[0]["requests"], 2);
+    assert_eq!(rows[0]["used"], 1);
+}
+
+#[tokio::test]
+async fn forget_preserves_local_usage_rate_limits_and_disabled_keys() {
+    for code in [401, 429, 200] {
+        let server = MockServer::start().await;
+        Mock::given(path("/search"))
+            .respond_with(
+                ResponseTemplate::new(code)
+                    .insert_header("Retry-After", "600")
+                    .set_body_json(json!({"results":[{"url":"https://example.org","title":"ok"}]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let cfg = format!(
+            "[[account]]\nprovider='tavily'\nkey='dummy'\nbase_url='{}'\nquota={{kind='once',amount=1}}",
+            server.uri()
+        );
+        let f = Fixture::new(&cfg);
+        f.cli(&["search", QUERY], code == 200).await;
+        let before = status(&f).await;
+        assert_eq!(
+            f.cli(&["forget-failure", "tavily"], true).await,
+            json!({"cleared":[]})
+        );
+        assert_eq!(before, status(&f).await);
+        assert_eq!(
+            mcp_search(&f, false).await["attempts"][0]["outcome"],
+            "skipped"
+        );
+    }
+}

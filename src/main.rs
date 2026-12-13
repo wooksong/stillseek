@@ -64,6 +64,13 @@ enum Cmd {
         #[command(flatten)]
         output: Output,
     },
+    /// Clear only quota failures after a top-up. Does not contact providers.
+    ForgetFailure {
+        /// Provider or provider:label.
+        target: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show quota and state for every account.
     Status {
         #[arg(long)]
@@ -132,7 +139,7 @@ async fn main() -> Result<()> {
             Cmd::Search { output, .. } | Cmd::Fetch { output, .. } => {
                 return exit_err(e, output.json);
             }
-            Cmd::Status { json } => return exit_err(e, *json),
+            Cmd::Status { json } | Cmd::ForgetFailure { json, .. } => return exit_err(e, *json),
             Cmd::Key { .. } => unreachable!("handled before opening the pool"),
         },
     };
@@ -201,6 +208,11 @@ async fn main() -> Result<()> {
             Err(e) => return exit_err(e, json),
         },
         Cmd::Key { .. } => unreachable!("handled before the config is read"),
+        Cmd::ForgetFailure { target, json } => match pool.forget_failure(&target).await {
+            Ok(out) if json => println!("{}", serde_json::to_string_pretty(&out)?),
+            Ok(out) => println!("{out}"),
+            Err(e) => return exit_err(e, json),
+        },
         Cmd::Status { json } => {
             let rows = match pool.status() {
                 Ok(rows) => rows,

@@ -49,7 +49,15 @@ async fn discover_tools_and_read_status_without_resolving_credentials() {
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     names.sort_unstable();
-    assert_eq!(names, ["pool_status", "web_fetch", "web_search"]);
+    assert_eq!(
+        names,
+        [
+            "pool_forget_failure",
+            "pool_status",
+            "web_fetch",
+            "web_search"
+        ]
+    );
     let status = client.call("pool_status", json!({}), true).await;
     let text = status["content"][0]["text"].as_str().unwrap();
     assert_eq!(serde_json::from_str::<Value>(text).unwrap(), rows);

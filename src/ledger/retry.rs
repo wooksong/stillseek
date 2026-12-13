@@ -121,9 +121,57 @@ pub(super) fn record(
     Ok(())
 }
 
+impl Ledger {
+    /// Do not touch local quotas, authentication failures or server cooldowns.
+    pub fn forget_failure(&self, ids: &[&str]) -> Result<Vec<String>> {
+        let mut db = self.conn.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut cleared = vec![];
+        for &id in ids {
+            // Ignore exhaustion responses still in flight when the operator topped up.
+            tx.execute("INSERT INTO cleared(id,serial) SELECT ?1, COALESCE(MAX(serial),0)
+                FROM pending WHERE id=?1 ON CONFLICT(id) DO UPDATE SET serial=MAX(serial,excluded.serial)",[id])?;
+            let holds = tx.execute(
+                "DELETE FROM retry WHERE id=?1 AND NOT disabled AND failures>0",
+                [id],
+            )?;
+            // Old databases stored all failures on the account.
+            let legacy = tx.execute(
+                "UPDATE account SET status='ok',until=NULL,note=NULL
+                WHERE id=?1 AND status='exhausted' AND note IS NOT ?2",
+                params![id, LOCAL_EXHAUSTION],
+            )?;
+            if holds + legacy > 0 {
+                cleared.push(id.to_owned());
+            }
+        }
+        tx.commit()?;
+        Ok(cleared)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_recovery_supersedes_inflight_exhaustion_but_not_accounting() {
+        let l = Ledger::in_memory().unwrap();
+        let now = Utc::now();
+        let q = Quota::Unlimited;
+        let t = l.reserve("a", &q, 1, now).unwrap().0.unwrap();
+        l.forget_failure(&["a"]).unwrap();
+        l.settle(
+            t,
+            &q,
+            now,
+            Settlement::Failed(Signal::Exhausted, "late".into()),
+        )
+        .unwrap();
+        let state = l.state("a", &q, now).unwrap();
+        assert_eq!(state.status, Status::Ok);
+        assert_eq!(state.requests, 1);
+    }
+
     #[test]
     fn exhaustion_grows_then_success_resets_the_delay() {
         let l = Ledger::in_memory().unwrap();
