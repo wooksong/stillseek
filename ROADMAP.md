@@ -17,7 +17,7 @@ describe current behavior. Unchecked items below are planned work.
 |---|---|
 | M0 · Build and CI | A clean checkout builds, passes tests and installs without credentials. |
 | M1 · CLI & MCP Parity | Equivalent requests follow the same input rules and produce the same results, errors and routing decisions. |
-| M2 · Quota handling | Fallback works without a balance lookup. Usage and confirmed limits survive restarts. |
+| M2 · Failure memory and usage | Fallback works without a balance lookup. Usage and confirmed limits survive restarts. |
 | M3 · Release candidate | Safety tests pass and three providers pass the required tests against real APIs. |
 | M4 · Public release | A clean install from crates.io works through both the CLI and the stdio MCP server. |
 
@@ -57,7 +57,7 @@ temporary configs, isolated ledgers and mock providers. They compare results,
 error categories, ordered routing traces and account state, not rendered text.
 
 1. When Tavily returns HTTP 432, Keenable receives the **same query**. If Keenable succeeds, Brave receives nothing.
-2. Restart StillSeek. It skips the exhausted Tavily account for the rest of the period. A rate-limited account becomes eligible again after its cooldown.
+2. Restart StillSeek. It skips the exhausted Tavily key until its next eligible attempt. A rate-limited account becomes eligible again after its cooldown.
 3. Empty results and 5xx responses skip the remaining accounts for that provider. An invalid query stops the search. If all candidates fail, the caller can tell why.
 4. Omit the result count and page length, then test values at and beyond their limits. Both interfaces apply the same defaults and bounds.
 5. After a CLI search exhausts an account, an MCP search using the same ledger skips it. Repeat in the opposite direction. Both status commands report the same account state without contacting a provider.
@@ -73,40 +73,50 @@ requests from prepaid credit or through automatic billing after a free
 allowance runs out. StillSeek does not enforce free-only usage. Configure
 spending controls with the provider.
 
+**Passed on Linux, 2026-12-13 UTC.** The checks below use mock providers,
+not live accounts. See [account recovery](README.md#after-a-top-up) and
+[the interface contract](docs/interfaces.md#status). The Rust method is
+internal to the pool; the public library remains a separate milestone.
+
 ### M2.1 · Ledger accuracy
 
 - [x] Reserve quota separately for search and single-page extraction. Firecrawl reserves two credits for a search of up to ten results and one for a basic Markdown extraction. With one credit left, StillSeek skips the search but can still extract a page.
-- [ ] Store the provider's last reported balance separately from usage observed by StillSeek. Refreshing a balance must not change local usage or configured limits.
-- [ ] Record request counts separately from costs. Mark the unit or upper bound as unknown when it depends on factors such as search depth or result count and cannot be determined in advance.
-- [ ] In `src/ledger.rs`, distinguish shared account limits from key-specific restrictions. A rejected key should not disable other valid keys. Document how to recover after replacing a key without editing the database.
-- [ ] Tie each reservation to an account, period and request. A late response must not clear another reservation or credit a new period. Do not automatically refund a timeout after transmission if the charge is unknown.
-- [ ] Report ledger read, reservation and settlement errors separately from exhaustion or missing accounts. If a mandatory local limit cannot be checked, do not send the request.
+- [x] Store the provider's last reported balance separately from usage observed by StillSeek. Refreshing a balance must not change local usage or configured limits.
+- [x] Record request counts separately from costs. Mark the unit or upper bound as unknown when it depends on factors such as search depth or result count and cannot be determined in advance.
+- [x] In [the retry store](src/ledger/retry.rs), distinguish shared account limits from key-specific restrictions. A rejected key should not disable other valid keys. Document how to recover after replacing a key without editing the database.
+- [x] Tie each reservation to an account, period and request. A late response must not clear another reservation or credit a new period. Do not automatically refund a timeout after transmission if the charge is unknown.
+- [x] Report ledger read, reservation and settlement errors separately from exhaustion or missing accounts. If a mandatory local limit cannot be checked, do not send the request.
 
 ### M2.2 · Retry decisions
 
-- [ ] Prefer provider error codes and retry hints. Record exhaustion only for the affected key, account or organization. Use the provider's reset time when available. Otherwise schedule a recheck.
-- [ ] Retry rate-limited accounts after the cooldown. If HTTP 429 can mean either insufficient credit or too many concurrent calls, as with Linkup, try the next provider without blocking the first until the end of the month.
-- [ ] Compare cost and balance only when the balance is current and the units and scope match. A request that costs too much must not block a cheaper one. Show why the CLI or MCP skipped a request or why an actual call failed.
-
-- [ ] After a top-up, let users clear the quota backoff and consecutive exhaustion count for a provider (`tavily`) or one account (`tavily:personal`). Use `stillseek forget-failure` in the CLI, `pool.forget_failure()` in Rust and `pool_forget_failure` in MCP. Make no network call. Keep provider rate limits, authentication blocks, local usage and configured limits intact.
+- [x] Prefer provider error codes and retry hints. Record exhaustion only for the affected key, account or organization. Use the provider's reset time when available. Otherwise apply bounded backoff on demand, unless the provider requires a top-up. A configured account represents one shared quota; organization membership is not inferred across labels.
+- [x] Retry rate-limited accounts after the cooldown. If HTTP 429 can mean either insufficient credit or too many concurrent calls, as with Linkup, try the next provider without blocking the first until the end of the month.
+- [x] Compare cost and balance only when the balance is current and the units and scope match. A request that costs too much must not block a cheaper one. Show why the CLI or MCP skipped a request or why an actual call failed.
+- [x] After a top-up, let users clear the quota backoff and consecutive exhaustion count for a provider (`tavily`) or one account (`tavily:personal`). Use `stillseek forget-failure` in the CLI, `pool.forget_failure()` in Rust and `pool_forget_failure` in MCP. Make no network call. Keep provider rate limits, authentication blocks, local usage and configured limits intact.
 
 ### M2.3 · Optional balance lookup
 
-- [ ] Keep `status` local. Add `status --refresh` for accounts that support a lookup. Otherwise use information from search and extraction responses when available. A failed lookup or stale balance does not prove exhaustion.
-- [ ] Show the unit, scope, source (provider, local estimate or unknown), observation time and next retry time. Distinguish no configured limit from an unknown provider balance.
+- [x] Keep `status` local. Add `status --refresh` for accounts that support a lookup. Otherwise use information from search and extraction responses when available. A failed lookup or stale balance does not prove exhaustion.
+- [x] Show the unit, scope, source (provider, local estimate or unknown), observation time and next retry time. Distinguish no configured limit from an unknown provider balance.
 
-| Provider | What to check |
+| Provider | What the tests cover |
 |---|---|
 | Tavily | Distinguish key, account and pay-as-you-go limits in `/usage`. Handle HTTP 432 and 433 separately. |
 | Keenable | Compare search `usage` with extraction `results[0].usage`. `/v1/billing` combines balances. `paid` describes a completed call. |
 | Firecrawl | Check the team balance and billing period in `/v2/team/credit-usage`. The balance alone does not tell us whether overages are enabled. |
 | Brave | Read monthly requests remaining only when a monthly limit applies. Do not interpret request counts as a dollar balance. |
+| Linkup | Read account credits. An ambiguous 429 does not prove exhaustion. |
+| SerpApi | Distinguish plan and total searches; the renewal date is optional. |
 
-**Acceptance test:** With mock servers, show that an unknown balance or failed
+**Acceptance tests:** [Routing](tests/routing.rs), [balance lookup](tests/balances.rs),
+[interface parity](tests/parity.rs) and [ledger tests](src/ledger.rs) run with
+`cargo test --locked`. With mock servers, show that an unknown balance or failed
 lookup still permits a search, confirmed exhaustion survives a restart only
 for the affected accounts, and calls resume after a cooldown. Test local usage
 across refreshes, conflicting key and account limits, out-of-order responses,
-period boundaries and concurrent CLI and MCP requests.
+period boundaries and concurrent CLI and MCP requests. Verify that
+`forget-failure` is local and idempotent, and cannot lift rate limits,
+credential restrictions or locally configured limits.
 
 ## M3 · Release candidate
 
