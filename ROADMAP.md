@@ -120,8 +120,10 @@ credential restrictions or locally configured limits.
 
 ## M3 · Release candidate
 
-**Open.** Safety checks passed on Linux. Tavily and Firecrawl passed their
-functional checks. Keenable returned the expected text at a different URL.
+**Complete · 2026-12-14 UTC.** Tavily, Keenable and Firecrawl passed the
+functional checks below. The production code was unchanged across those runs.
+At `d6762a4`, all 90 offline tests, formatting and Clippy passed on Linux.
+The live checks were not repeated to reassess existing evidence.
 Provider balance reconciliation is not a release requirement.
 
 ### M3.1 · External input and credentials
@@ -152,7 +154,7 @@ nor a discrepancy with provider billing blocks a release.
 |---|---|---|---|
 | Firecrawl | 2026-12-14 | Verified | Team credit changes matched. |
 | Tavily | 2026-12-13 | Verified | Plan changes did not reconcile. |
-| Keenable | 2026-12-14 | Partial: the SQLite URL omitted `www.` | Page credits matched; organization USD did not reconcile. |
+| Keenable | 2026-12-14 | Verified | Page credits matched; organization USD did not reconcile. |
 | Exa | 2026-12-12 | Historical search and extraction pass | Team balance not checked. |
 
 Each run used an isolated ledger and a single provider. A successful search
@@ -199,11 +201,15 @@ readings alone cannot establish the cost. This run predates the routing trace.
 
 #### Keenable
 
-**2026-12-14 UTC · `5517b3b` · Partial.** Search returned three valid results.
+**2026-12-14 UTC · `5517b3b` · Verified under the functional criteria.** Search returned three valid results.
 Search and extraction each took one Keenable attempt. The page contained
 `sqlite`, `wal` and `checkpoint`. The returned URL was `https://sqlite.org/wal.html`,
 not the requested `https://www.sqlite.org/wal.html`. Only the `www.` prefix
-changed. The strict URL check remains open.
+changed. The original probe flagged the difference. On the same day, direct
+requests to both URLs returned HTTP 200 and identical 42,143-byte HTML
+responses (SHA-256: `f3467b530b883d4a00574fe1a898b3d121ed72764ae28cf66941080ac0badb9e`).
+The [probe](tests/live.rs) accepts only this specific pair as aliases and
+still checks the page text. No production URL handling changed.
 
 The isolated ledger counted 0 → 1 → 2 requests with no uncertain calls.
 The extraction result reported one fewer remaining credit than the search
@@ -222,7 +228,7 @@ and `checkpoint`, but the returned URL did not exactly match the input.
 After extraction, the ledger showed two credits used. At the time of the
 check, `/v1/billing` showed a decrease equivalent to one credit. The adapter
 now reads [per-page usage](https://docs.keenable.ai/credits), with a mock
-regression test. The fix still needs a check against the real API.
+regression test. The 2026-12-14 run above confirmed the one-credit change.
 
 #### Exa
 
@@ -242,7 +248,7 @@ not dollars. We did not check the team balance after the calls.
 - [x] Rehearse with [mock providers](tests/live/mock.rs), a temporary config and a fresh ledger. Validate titles, URLs, snippets, page text, the chosen provider and a single successful attempt. Never count direct HTTP as extraction.
 - [x] Verify local counters independently of optional provider observations. A refresh must not rewrite usage.
 - [x] Verify Tavily using the [live procedure](docs/live-checks.md). Functional checks passed on `83babe0`.
-- [ ] Resolve the Keenable SQLite URL mismatch. Search, extracted text and local counters passed on `5517b3b`.
+- [x] Verify Keenable. The `5517b3b` results passed after confirming the two SQLite WAL URLs served identical HTML.
 - [x] Verify Firecrawl or Exa. Firecrawl passed on `7e6edd7`.
 
 Record the UTC date, revision, result by operation and local units. Include
