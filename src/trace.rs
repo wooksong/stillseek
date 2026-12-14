@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::fmt;
 
 #[derive(Debug, Serialize)]
+/// One routing decision. A skip does not make a provider request.
 pub struct Attempt {
     pub provider: &'static str,
     pub account: String,
@@ -15,6 +16,7 @@ pub struct Attempt {
 #[derive(Debug, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 #[non_exhaustive]
+/// Result of evaluating an account, in the same order as the routing decisions.
 pub enum Outcome {
     Success,
     Empty,
@@ -35,6 +37,7 @@ pub enum Outcome {
 }
 
 #[derive(Debug, Serialize)]
+/// Local cost compared with the remaining configured allowance.
 pub struct Budget {
     pub required: u64,
     pub remaining: u64,
@@ -43,6 +46,7 @@ pub struct Budget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 #[serde(rename_all = "snake_case")]
+/// Evidence that led to a failure or skip.
 pub enum Source {
     ProviderResponse,
     CachedState,
@@ -54,6 +58,7 @@ pub enum Source {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 #[serde(rename_all = "snake_case")]
+/// Reason for bypassing an account before dispatch.
 pub enum SkipReason {
     QuotaExhausted,
     InsufficientCredits,
@@ -67,6 +72,7 @@ pub enum SkipReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 #[serde(rename_all = "snake_case")]
+/// Classified failure of a request, without the raw provider response.
 pub enum Failure {
     QuotaExhausted,
     RateLimited,

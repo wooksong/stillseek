@@ -7,10 +7,11 @@ searches, Tavily reports that you've used up your monthly quota. StillSeek
 sends the same query to Brave. The **next** search goes straight to Brave,
 even if you quit the program and start it again.
 
-StillSeek is a command-line tool and a [stdio MCP server](#mcp) written in
-Rust. Both use the same SQLite ledger, so a limit you hit in the terminal
-also applies to your editor. You get the first nonempty set of results after
-filtering, not a mix of results from several providers.
+Use StillSeek as a [Rust library](#rust-library), a [CLI](#first-search) or a
+[stdio MCP server](#mcp). They share a SQLite ledger by default, so a limit
+you hit in the terminal also applies to your editor. You get the first
+nonempty set of results after filtering, not a mix of results from several
+providers.
 
 ## Supported providers
 
@@ -76,6 +77,54 @@ stillseek search "sqlite wal checkpoint starvation" -n 3
 `status` reads the local ledger. It doesn't contact the providers or check
 whether your keys work. If an environment variable is missing, StillSeek
 prints a warning and leaves that account out.
+
+## Rust library
+
+For a project next to this checkout, add these dependencies to `Cargo.toml`.
+Disabling default features leaves out the CLI and MCP dependencies.
+
+```toml
+[dependencies]
+stillseek = { path = "../stillseek", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+With the [accounts above](#first-search), no extra key setup is needed:
+
+```rust
+use stillseek::{Brave, StillSeek, Tavily};
+
+#[tokio::main]
+async fn main() -> Result<(), stillseek::Error> {
+    let client = StillSeek::builder()
+        .providers(Tavily::new().or_else(Brave::new()))
+        .build()?;
+
+    let answer = client.search("sqlite wal checkpoint starvation").await?;
+    for hit in answer.results {
+        println!("{}: {}", hit.title, hit.url);
+    }
+    Ok(())
+}
+```
+
+Each selector uses the enabled accounts for that provider in the TOML file.
+An explicit chain tries Tavily first even if Brave has a better tier. Tier
+and remaining quota still rank accounts **within** a provider. Omit
+`.providers(...)` to use the CLI's ordering across all accounts.
+
+- `answer.attempts` and `error.attempts` distinguish calls from skips.
+- `client.fetch(url).await?` uses extraction providers. An explicit chain
+  never falls back to direct HTTP. Without a chain, the [CLI rules](#fetching-a-page) apply.
+- `client.status()?` is local. `client.refresh_status().await?` requests
+  optional balance snapshots. After a top-up, use
+  `client.forget_failure("tavily").await?` to clear remembered exhaustion.
+- Override paths with `.config(path)` and `.ledger(path)` before `.build()`.
+  Use `.in_memory()` for a private ledger that lasts only as long as the client
+  and its clones.
+
+Run `cargo doc --no-deps --lib --open` in this checkout for request options,
+typed errors and cancellation.
 
 ## Why did the provider change?
 
@@ -359,6 +408,7 @@ as CLI JSON](docs/interfaces.md), including attempts on failure.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo test --locked --no-default-features --test library
 ```
 
 [CI](.github/workflows/ci.yml) runs these checks on Linux, macOS and Windows,

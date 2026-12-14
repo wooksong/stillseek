@@ -22,6 +22,7 @@ pub struct Pool {
 }
 
 #[derive(Debug, Serialize)]
+/// First usable result set, its selected account and the ordered routing trace.
 pub struct SearchOut {
     pub provider: String,
     pub account: String,
@@ -30,6 +31,7 @@ pub struct SearchOut {
 }
 
 #[derive(Debug, Serialize)]
+/// One extracted page and its route. Direct HTTP uses `plain-http` for both identifiers.
 pub struct FetchOut {
     pub provider: String,
     pub account: String,
@@ -54,6 +56,7 @@ pub enum ErrorCode {
 }
 
 #[derive(Debug, Serialize)]
+/// A typed error. Match on `code`, not the display text. Attempts are empty for preflight errors.
 pub struct PoolError {
     pub code: ErrorCode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -97,6 +100,7 @@ impl std::fmt::Display for PoolError {
 }
 
 #[derive(Debug, Serialize)]
+/// Estimated cost in local units, not a provider invoice.
 pub struct EstimatedCost {
     pub amount: u64,
     pub unit: &'static str,
@@ -104,17 +108,22 @@ pub struct EstimatedCost {
 }
 
 #[derive(Debug, Serialize)]
+/// Local account state and optional observations from the provider.
 pub struct AccountStatus {
     pub account: String,
     pub tier: u8,
+    /// Local units held or spent in the current period, including uncertain usage.
     pub used: u64,
+    /// Number of settled requests, not a credit count.
     pub requests: u64,
+    /// Local units still pending or possibly charged after an interrupted call.
     pub uncertain: u64,
     pub estimated_cost: Option<EstimatedCost>,
     pub local_unit: &'static str,
     pub balances: Vec<Balance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh: Option<&'static str>,
+    /// Remaining configured local allowance. None means no local cap.
     pub remaining: Option<u64>,
     pub status: String,
     pub until: Option<String>,
@@ -122,6 +131,7 @@ pub struct AccountStatus {
 }
 
 #[derive(Debug, Serialize)]
+/// Account IDs whose remembered exhaustion was cleared.
 pub struct Recovery {
     pub cleared: Vec<String>,
 }

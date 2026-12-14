@@ -198,6 +198,7 @@ pub struct SearchReq {
 }
 
 #[derive(Debug, Clone, Serialize)]
+/// A search result. Treat provider-supplied fields as untrusted text.
 pub struct Hit {
     pub title: String,
     pub url: String,
@@ -209,6 +210,7 @@ pub struct Hit {
 }
 
 #[derive(Debug, Clone, Serialize)]
+/// Text extracted from a page. The URL is not proof of a final redirect destination.
 pub struct Page {
     pub url: String,
     pub title: Option<String>,

@@ -40,6 +40,7 @@ pub struct State {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Optional, possibly stale provider observation. Compare only like units and scopes.
 pub struct Balance {
     pub scope: String,
     pub unit: String,

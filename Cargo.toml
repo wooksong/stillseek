@@ -1,6 +1,6 @@
 [package]
 name = "stillseek"
-description = "Quota-aware web search with provider failover for the CLI and MCP"
+description = "Web search with persistent provider failover for Rust, the CLI and MCP"
 repository = "https://github.com/wooksong/stillseek"
 version = "0.1.0"
 edition = "2024"

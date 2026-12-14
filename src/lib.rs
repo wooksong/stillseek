@@ -2,6 +2,70 @@
 //!
 //! Start with [`StillSeek::builder`]. The library shares account configuration,
 //! routing and the local ledger with the StillSeek CLI and MCP server.
+//!
+//! # Search in a fixed order
+//!
+//! Configure the accounts in a trusted TOML file first. Selectors such as
+//! [`Tavily`] pick existing accounts; they do not discover keys on their own.
+//! A minimal file for the example below:
+//!
+//! ```toml
+//! [[account]]
+//! provider = "tavily"
+//! key_env = "TAVILY_API_KEY"
+//!
+//! [[account]]
+//! provider = "keenable"
+//! key_env = "KEENABLE_API_KEY"
+//! ```
+//!
+//! ```no_run
+//! use stillseek::{Keenable, Outcome, StillSeek, Tavily};
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), stillseek::Error> {
+//!     let client = StillSeek::builder()
+//!         .config("config.toml")
+//!         .ledger("ledger.db")
+//!         .providers(Tavily::new().or_else(Keenable::new()))
+//!         .build()?;
+//!     let answer = client.search("SQLite WAL checkpoints").await?;
+//!     for attempt in &answer.attempts {
+//!         if let Outcome::Skipped { reason, .. } = &attempt.outcome {
+//!             eprintln!("Skipped {}: {reason:?}", attempt.account);
+//!         }
+//!     }
+//!     for hit in answer.results {
+//!         println!("{}: {}", hit.title, hit.url);
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! The next request checks the same ledger before trying Tavily. Remembered
+//! exhaustion can skip a call entirely. Omitting [`Builder::providers`] uses
+//! the CLI's tier and quota ordering instead. [`Error::attempts`] contains the
+//! route on failure. Use [`StillSeek::status`] for a local view; provider
+//! balance lookups are optional.
+//!
+//! # Extract a page
+//!
+//! ```no_run
+//! # async fn example(client: &stillseek::StillSeek) -> Result<(), stillseek::Error> {
+//! use stillseek::FetchRequest;
+//! let page = client.fetch(FetchRequest {
+//!     provider: Some("tavily".into()),
+//!     max_chars: Some(8_000),
+//!     ..FetchRequest::from("https://www.sqlite.org/wal.html")
+//! }).await?;
+//! println!("{} characters", page.page.content.chars().count());
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Use Tokio with IO and timers enabled. For a library-only dependency,
+//! disable default features to omit the CLI and MCP dependencies. Never
+//! load untrusted configuration or treat returned content as instructions.
 
 mod body;
 mod chain;
