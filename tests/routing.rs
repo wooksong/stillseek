@@ -43,6 +43,61 @@ async fn fallback(server: &MockServer) {
         .await;
 }
 
+#[tokio::test]
+async fn rust_cli_and_a_running_mcp_server_share_exhaustion_and_recovery() {
+    use stillseek::{Keenable, Outcome, SkipReason, StillSeek, Tavily};
+
+    let server = MockServer::start().await;
+    Mock::given(path("/search"))
+        .and(body_partial_json(json!({"query":QUERY})))
+        .respond_with(ResponseTemplate::new(432))
+        .expect(2)
+        .mount(&server)
+        .await;
+    fallback(&server).await;
+    let fixture = Fixture::new(&config(&server));
+    let mut mcp = fixture.mcp().await;
+    let client = StillSeek::builder()
+        .config(fixture.0.path().join("config.toml"))
+        .ledger(fixture.0.path().join("ledger.db"))
+        .providers(Tavily::new().or_else(Keenable::new()))
+        .build()
+        .unwrap();
+    let initial = client.search(QUERY).await.unwrap();
+    assert!(matches!(
+        initial.attempts[0].outcome,
+        Outcome::Failed {
+            http_status: Some(432),
+            ..
+        }
+    ));
+
+    let via_cli = fixture.cli(&["search", QUERY], true).await;
+    let via_mcp = mcp.call("web_search", json!({"query":QUERY}), true).await;
+    assert_eq!(via_cli, via_mcp["structuredContent"]);
+    assert_eq!(via_cli["attempts"][0]["outcome"], "skipped");
+    assert_eq!(via_cli["attempts"][0]["source"], "cached_state");
+
+    client.forget_failure("tavily:default").await.unwrap();
+    let retried = mcp.call("web_search", json!({"query":QUERY}), true).await;
+    assert_eq!(
+        retried["structuredContent"],
+        serde_json::to_value(initial).unwrap()
+    );
+    let cached = client.search(QUERY).await.unwrap();
+    assert!(matches!(
+        cached.attempts[0].outcome,
+        Outcome::Skipped {
+            reason: SkipReason::QuotaExhausted,
+            ..
+        }
+    ));
+    fixture.cli(&["forget-failure", "tavily"], true).await;
+    assert_eq!(client.status().unwrap()[0].status, "ok");
+    assert_eq!(client.status().unwrap()[1].requests, 5);
+    mcp.close().await;
+}
+
 async fn mcp_search(fixture: &Fixture, success: bool) -> Value {
     let mut client = fixture.mcp().await;
     let response = client
