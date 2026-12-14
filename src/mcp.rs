@@ -1,9 +1,5 @@
 //! StillSeek tools over stdio.
 
-use crate::input::{FetchArgs, SearchArgs};
-use crate::operation::Operation;
-use crate::pool::{Pool, PoolError};
-use crate::trace::route;
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -11,7 +7,10 @@ use rmcp::{
     tool, tool_handler, tool_router,
 };
 use rmcp::{RoleServer, service::RequestContext};
-use std::sync::Arc;
+use stillseek::{
+    Error as PoolError, FetchRequest as FetchArgs, SearchRequest as SearchArgs, StillSeek,
+    cli::route,
+};
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 struct ForgetFailure {
@@ -28,8 +27,7 @@ struct StatusArgs {
 
 #[derive(Clone)]
 pub struct Server {
-    pool: Arc<Pool>,
-    timeout_secs: u64,
+    pool: StillSeek,
     tool_router: ToolRouter<Self>,
 }
 
@@ -67,10 +65,9 @@ fn pool_error(error: PoolError) -> CallToolResult {
 
 #[tool_router]
 impl Server {
-    pub fn new(pool: Pool, timeout_secs: u64) -> Self {
+    pub fn new(pool: StillSeek) -> Self {
         Self {
-            pool: Arc::new(pool),
-            timeout_secs,
+            pool,
             tool_router: Self::tool_router(),
         }
     }
@@ -86,11 +83,7 @@ impl Server {
         Parameters(args): Parameters<SearchArgs>,
     ) -> Result<CallToolResult, McpError> {
         Ok(
-            match self
-                .pool
-                .search(&args, &Operation::new(self.timeout_secs, context.ct))
-                .await
-            {
+            match self.pool.with_cancellation(context.ct).search(args).await {
                 Ok(out) => {
                     let count = out.results.len();
                     let noun = if count == 1 { "result" } else { "results" };
@@ -130,11 +123,7 @@ impl Server {
         Parameters(args): Parameters<FetchArgs>,
     ) -> Result<CallToolResult, McpError> {
         Ok(
-            match self
-                .pool
-                .fetch(&args, &Operation::new(self.timeout_secs, context.ct))
-                .await
-            {
+            match self.pool.with_cancellation(context.ct).fetch(args).await {
                 Ok(out) => {
                     let title = out.page.title.as_deref().unwrap_or_default();
                     let summary = route(&out.attempts, false);
@@ -181,7 +170,8 @@ impl Server {
     ) -> Result<CallToolResult, McpError> {
         let result = if args.refresh {
             self.pool
-                .refresh_status(&Operation::new(self.timeout_secs, context.ct))
+                .with_cancellation(context.ct)
+                .refresh_status()
                 .await
         } else {
             self.pool.status()

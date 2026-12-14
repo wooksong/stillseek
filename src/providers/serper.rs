@@ -1,4 +1,4 @@
-//! Serper: POST https://google.serper.dev/search, `X-API-KEY`. Google results.
+//! Serper: POST <https://google.serper.dev/search>, `X-API-KEY`. Google results.
 //! Error codes are not publicly documented; the default status rules apply.
 
 use super::*;

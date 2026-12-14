@@ -51,7 +51,7 @@ pub struct Balance {
 }
 
 impl Balance {
-    pub fn response(id: &str, remaining: u64, now: DateTime<Utc>) -> Self {
+    pub(crate) fn response(id: &str, remaining: u64, now: DateTime<Utc>) -> Self {
         let (scope, unit) = if id.starts_with("brave:") {
             ("subscription_month", "requests")
         } else {
@@ -160,7 +160,6 @@ impl Ledger {
         )
     }
 
-    #[cfg(test)]
     pub fn in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }

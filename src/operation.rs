@@ -18,17 +18,6 @@ impl Operation {
         }
     }
 
-    pub fn cli(seconds: u64) -> Self {
-        let op = Self::new(seconds, CancellationToken::new());
-        let cancel = op.cancel.clone();
-        tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                cancel.cancel();
-            }
-        });
-        op
-    }
-
     pub fn check(&self) -> Result<(), Stop> {
         if self.cancel.is_cancelled() {
             Err(Stop::Cancelled)

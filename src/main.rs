@@ -1,25 +1,12 @@
-mod body;
-mod config;
-mod fetch_plain;
-mod input;
-mod ledger;
 mod mcp;
-mod operation;
-mod pool;
-#[cfg(test)]
-mod pool_tests;
-#[cfg(test)]
-mod provider_tests;
-mod providers;
-mod secret;
-mod signal;
-mod trace;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use input::{FetchArgs, SearchArgs};
-use pool::{ErrorCode, Pool, PoolError};
 use std::path::PathBuf;
+use stillseek::{
+    CancellationToken, Error as PoolError, FetchRequest as FetchArgs, SearchRequest as SearchArgs,
+    StillSeek, cli,
+};
 
 /// Spread web searches over many search APIs and keys, by remaining quota.
 #[derive(Parser)]
@@ -103,18 +90,26 @@ enum KeyCmd {
     Rm { account: String },
 }
 
-fn open_pool(cli: &Cli) -> Result<Pool, PoolError> {
-    let path = cli
-        .config
-        .clone()
-        .unwrap_or_else(config::default_config_path);
-    // Don't print the TOML parser's source excerpt: it can include a key.
-    let accounts =
-        config::load(&path).map_err(|e| PoolError::new(ErrorCode::ConfigError, e.to_string()))?;
-    let db = cli.db.clone().unwrap_or_else(config::default_db_path);
-    let ledger = ledger::Ledger::open(&db)
-        .map_err(|_| PoolError::database("open", format!("cannot open ledger {}", db.display())))?;
-    Pool::new(accounts, ledger)
+fn open_pool(cli: &Cli) -> Result<StillSeek, PoolError> {
+    let mut builder = StillSeek::builder().timeout_secs(cli.timeout_secs);
+    if let Some(path) = &cli.config {
+        builder = builder.config(path);
+    }
+    if let Some(path) = &cli.db {
+        builder = builder.ledger(path);
+    }
+    builder.build()
+}
+
+fn interruptible(client: &StillSeek) -> StillSeek {
+    let cancel = CancellationToken::new();
+    let request = client.with_cancellation(cancel.clone());
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            cancel.cancel();
+        }
+    });
+    request
 }
 
 #[tokio::main]
@@ -156,11 +151,10 @@ async fn main() -> Result<()> {
         },
     };
 
-    let operation = || operation::Operation::cli(cli.timeout_secs);
     match cli.cmd {
         Cmd::Serve => {
             use rmcp::ServiceExt;
-            let running = mcp::Server::new(pool, cli.timeout_secs)
+            let running = mcp::Server::new(pool)
                 .serve(rmcp::transport::stdio())
                 .await?;
             running.waiting().await?;
@@ -171,7 +165,7 @@ async fn main() -> Result<()> {
                 verbose,
                 quiet,
             } = output;
-            match pool.search(&args, &operation()).await {
+            match interruptible(&pool).search(args).await {
                 Ok(out) if json => println!("{}", serde_json::to_string_pretty(&out)?),
                 Ok(out) => {
                     if !quiet {
@@ -179,7 +173,7 @@ async fn main() -> Result<()> {
                             "via {} ({}){}",
                             out.provider,
                             out.account,
-                            trace::route(&out.attempts, verbose)
+                            cli::route(&out.attempts, verbose)
                         );
                     }
                     for (i, h) in out.results.iter().enumerate() {
@@ -203,7 +197,7 @@ async fn main() -> Result<()> {
                     verbose,
                     quiet,
                 },
-        } => match pool.fetch(&args, &operation()).await {
+        } => match interruptible(&pool).fetch(args).await {
             Ok(out) if json => println!("{}", serde_json::to_string_pretty(&out)?),
             Ok(out) => {
                 if !quiet {
@@ -213,7 +207,7 @@ async fn main() -> Result<()> {
                     println!(
                         "via {}{}\n",
                         out.account,
-                        trace::route(&out.attempts, verbose)
+                        cli::route(&out.attempts, verbose)
                     );
                 }
                 println!("{}", out.page.content);
@@ -228,7 +222,7 @@ async fn main() -> Result<()> {
         },
         Cmd::Status { json, refresh } => {
             let result = if refresh {
-                pool.refresh_status(&operation()).await
+                interruptible(&pool).refresh_status().await
             } else {
                 pool.status()
             };
@@ -287,19 +281,11 @@ fn exit_err(e: PoolError, json: bool) -> Result<()> {
     std::process::exit(1);
 }
 
-/// `provider` → `provider:default`; checks the provider name.
-fn account_id(raw: &str) -> Result<String> {
-    let (p, label) = raw.split_once(':').unwrap_or((raw, "default"));
-    let p: providers::ProviderId = p.parse().map_err(anyhow::Error::msg)?;
-    anyhow::ensure!(!label.is_empty(), "empty label in {raw}");
-    Ok(format!("{}:{label}", p.name()))
-}
-
 fn key_cmd(action: &KeyCmd) -> Result<()> {
     use std::io::IsTerminal;
     match action {
         KeyCmd::Set { account } => {
-            let id = account_id(account)?;
+            let id = cli::account_id(account)?;
             let key = if std::io::stdin().is_terminal() {
                 rpassword::prompt_password(format!("API key for {id} (not shown): "))?
             } else {
@@ -309,7 +295,7 @@ fn key_cmd(action: &KeyCmd) -> Result<()> {
             };
             let key = key.trim();
             anyhow::ensure!(!key.is_empty(), "no key given");
-            secret::keyring_set(&id, key).map_err(anyhow::Error::msg)?;
+            cli::keyring_set(&id, key).map_err(anyhow::Error::msg)?;
             let (provider, label) = id.split_once(':').unwrap();
             eprintln!("Stored {id}. In config.toml the account needs:\n");
             println!("[[account]]\nprovider = \"{provider}\"");
@@ -319,8 +305,8 @@ fn key_cmd(action: &KeyCmd) -> Result<()> {
             println!("key_from = \"keyring\"");
         }
         KeyCmd::Rm { account } => {
-            let id = account_id(account)?;
-            secret::keyring_delete(&id).map_err(anyhow::Error::msg)?;
+            let id = cli::account_id(account)?;
+            cli::keyring_delete(&id).map_err(anyhow::Error::msg)?;
             eprintln!("Removed {id}.");
         }
     }

@@ -36,7 +36,9 @@ pub struct FetchOut {
     pub attempts: Vec<Attempt>,
 }
 
-#[derive(Debug, Serialize)]
+/// Programmatic error category. Inspect the error's attempts for the route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     ConfigError,
@@ -59,8 +61,10 @@ pub struct PoolError {
     pub attempts: Vec<Attempt>,
 }
 
+impl std::error::Error for PoolError {}
+
 impl PoolError {
-    pub fn new(code: ErrorCode, error: impl Into<String>) -> Self {
+    pub(crate) fn new(code: ErrorCode, error: impl Into<String>) -> Self {
         Self {
             code,
             ledger_phase: None,
@@ -69,7 +73,7 @@ impl PoolError {
         }
     }
 
-    pub fn database(phase: &'static str, error: impl Into<String>) -> Self {
+    pub(crate) fn database(phase: &'static str, error: impl Into<String>) -> Self {
         let mut result = Self::new(ErrorCode::DatabaseError, error);
         result.ledger_phase = Some(phase);
         result
@@ -93,9 +97,9 @@ impl std::fmt::Display for PoolError {
 
 #[derive(Debug, Serialize)]
 pub struct EstimatedCost {
-    amount: u64,
-    unit: &'static str,
-    source: &'static str,
+    pub amount: u64,
+    pub unit: &'static str,
+    pub source: &'static str,
 }
 
 #[derive(Debug, Serialize)]

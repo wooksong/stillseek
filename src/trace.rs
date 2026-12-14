@@ -14,6 +14,7 @@ pub struct Attempt {
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Outcome {
     Success,
     Empty,
@@ -35,11 +36,12 @@ pub enum Outcome {
 
 #[derive(Debug, Serialize)]
 pub struct Budget {
-    required: u64,
-    remaining: u64,
+    pub required: u64,
+    pub remaining: u64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     ProviderResponse,
@@ -49,7 +51,8 @@ pub enum Source {
     Transport,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
     QuotaExhausted,
@@ -61,7 +64,8 @@ pub enum SkipReason {
     ProviderSkipped,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 #[serde(rename_all = "snake_case")]
 pub enum Failure {
     QuotaExhausted,
@@ -79,7 +83,7 @@ pub enum Failure {
 }
 
 impl Outcome {
-    pub fn local_skip(reason: SkipReason) -> Self {
+    pub(crate) fn local_skip(reason: SkipReason) -> Self {
         Self::Skipped {
             source: Source::Local,
             reason,
@@ -89,7 +93,7 @@ impl Outcome {
     }
 
     /// Use the state from the reservation transaction, not the earlier sort snapshot.
-    pub fn denied(state: &State, required: u64) -> Self {
+    pub(crate) fn denied(state: &State, required: u64) -> Self {
         let reason = match state.status {
             Status::Ok => {
                 let remaining = state
@@ -124,7 +128,7 @@ impl Outcome {
         }
     }
 
-    pub fn failure(signal: Signal, err: &CallErr) -> Self {
+    pub(crate) fn failure(signal: Signal, err: &CallErr) -> Self {
         let (source, http_status) = match err {
             CallErr::Http { status, .. } => (Source::ProviderResponse, Some(*status)),
             CallErr::Transport | CallErr::Timeout => (Source::Transport, None),
@@ -157,7 +161,7 @@ impl Outcome {
 }
 
 impl Attempt {
-    pub fn plain_http(success: bool) -> Self {
+    pub(crate) fn plain_http(success: bool) -> Self {
         let outcome = if success {
             Outcome::Success
         } else {

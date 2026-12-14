@@ -1,6 +1,7 @@
 //! Both transports decode into these types before the pool validates a request.
 
-#[derive(Debug, Default, clap::Args, serde::Deserialize, schemars::JsonSchema)]
+/// Search options. Convert a query string directly or override the defaults.
+#[derive(Debug, Clone, Default, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub struct SearchArgs {
     /// What to search for.
     pub query: String,
@@ -18,7 +19,17 @@ pub struct SearchArgs {
     pub provider: Option<String>,
 }
 
-#[derive(Debug, clap::Args, serde::Deserialize, schemars::JsonSchema)]
+impl<T: Into<String>> From<T> for SearchArgs {
+    fn from(query: T) -> Self {
+        Self {
+            query: query.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Page extraction options. Convert a URL string directly or override the defaults.
+#[derive(Debug, Clone, Default, clap::Args, serde::Deserialize, schemars::JsonSchema)]
 pub struct FetchArgs {
     /// Public HTTP(S) URL to read.
     pub url: String,
@@ -28,4 +39,13 @@ pub struct FetchArgs {
     /// Restrict extraction to this provider. Never fall back to direct HTTP.
     #[arg(long)]
     pub provider: Option<String>,
+}
+
+impl<T: Into<String>> From<T> for FetchArgs {
+    fn from(url: T) -> Self {
+        Self {
+            url: url.into(),
+            ..Self::default()
+        }
+    }
 }
