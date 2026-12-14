@@ -5,10 +5,10 @@ should send the same query to the next provider. Restarting the CLI or switching
 to MCP should not send the next query back to the exhausted account. Users
 should be able to see why StillSeek made each decision.
 
-The proposed first release is `stillseek` 0.1.0 on crates.io, with release notes
-on [GitHub](https://github.com/wooksong/stillseek). The CLI, JSON output and
-stdio MCP server come first. A public Rust `.or_else()` API and prebuilt
-binaries are not required for this release.
+The first release, `stillseek` 0.1.0 on crates.io, will include the public
+Rust library with `.or_else()`, the CLI with JSON output and the stdio MCP
+server in one package. Release notes will be on
+[GitHub](https://github.com/wooksong/stillseek).
 
 The [README](README.md) and [example configuration](config.example.toml)
 describe current behavior. Unchecked items below are planned work.
@@ -19,7 +19,7 @@ describe current behavior. Unchecked items below are planned work.
 | M1 · CLI & MCP Parity | Equivalent requests follow the same input rules and produce the same results, errors and routing decisions. |
 | M2 · Failure memory and usage | Fallback works without a balance lookup. Usage and confirmed limits survive restarts. |
 | M3 · Release candidate | Safety tests pass and three providers pass the required tests against real APIs. |
-| M4 · Public release | A clean install from crates.io works through both the CLI and the stdio MCP server. |
+| M4 · Public release | A separate Rust project can use the published library, and a clean install runs the CLI and stdio MCP server. |
 
 ## M0 · Build and CI
 
@@ -76,7 +76,7 @@ spending controls with the provider.
 **Passed on Linux, 2026-12-13 UTC.** The checks below use mock providers,
 not live accounts. See [account recovery](README.md#after-a-top-up) and
 [the interface contract](docs/interfaces.md#status). The Rust method is
-internal to the pool; the public library remains a separate milestone.
+internal to the pool until M4.1 exposes `forget_failure()`.
 
 ### M2.1 · Ledger accuracy
 
@@ -271,16 +271,33 @@ even if they offer credits. Keep their adapters and mock tests.
 results for all three P0 providers. Missing credentials or budget leave a
 check open. Mock results cannot substitute for a real API test.
 
-## M4 · Packaging and publication
+## M4 · Public Rust library and release
+
+### M4.1 · Public Rust API
+
+- [ ] Add `src/lib.rs` to the existing `stillseek` package. Share the routing loop, failure memory and ledger with the CLI and MCP server. Keep transport and storage details private.
+- [ ] Support explicit provider composition with `a.or_else(b)` returning `OrElse<A, B>`. Try the left side first. Rank accounts within each stage, never across stages. Keep the existing tier and remaining-quota order for configuration-driven pools.
+- [ ] Expose async search and extraction, typed results and errors, ordered routing traces, local status and `forget_failure()`. Let callers choose the ledger shared across runs. Balance lookup remains optional.
+- [ ] Add rustdoc examples and an external consumer test. Exercise the public API without credentials against mock providers. Keep the CLI and MCP regression suites passing.
+
+**Acceptance test:** In a separate Rust project, compose `a.or_else(b)` with
+`b` in a higher-priority tier. Confirm that `a` is called first and that `b`
+receives the same query only after `a` reports exhaustion. Reopen the ledger and verify
+that the next search skips the exhausted account without calling it. The trace
+must distinguish the initial failure from the later skip. Verify that the CLI
+and MCP server see the same failure memory.
+
+### M4.2 · Packaging and publication
 
 - [ ] **Owner decision:** Choose a license and target operating systems. Document how `search-pool` users can migrate config paths, environment variables, keyring entries and the ledger. Verify that usage and exhaustion records survive migration.
 - [ ] Add a description, repository, README, license and tested minimum Rust version to `Cargo.toml`. Include the license file, changelog and instructions for installation, configuration, MCP integration and troubleshooting.
-- [ ] Check repository and crates.io permissions and recheck the crate name just before publishing. From a clean release commit, inspect `cargo package --list --locked` for private config, databases, keys and logs. Pass `cargo publish --dry-run --locked` and test installation from the packaged contents.
+- [ ] Check repository and crates.io permissions and recheck the crate name just before publishing. From a clean release commit, inspect `cargo package --list --locked` for private config, databases, keys and logs. Pass `cargo publish --dry-run --locked`. Test both a Rust consumer and a CLI installation against the unpacked crate.
 - [ ] **Only after explicit release approval**, tag the tested commit and publish to crates.io. Create a GitHub Release from the same tag with the supported features, known limitations and installation command.
 - [ ] In a clean install directory, run `cargo install stillseek --version '=0.1.0' --locked`. Retest the CLI and stdio MCP server. Document how to yank a broken release, publish a fix and notify users.
 
-**Acceptance test:** Using only the README and no repository checkout, install
-StillSeek, run a search, extract a page and inspect the local quota estimate.
+**Acceptance test:** Without a repository checkout, add `stillseek = "=0.1.0"`
+to a new Rust project and run the documented `.or_else()` example. Install
+the binary separately, run a search, extract a page and inspect local usage.
 
 ## After the first release
 
@@ -289,7 +306,7 @@ StillSeek, run a search, extract a page and inspect the local quota estimate.
 | Optional | Per-run call budget | When a caller needs a cap across retries and fallback. Count each actual call, not skipped accounts. Stop only that run. Consider a monetary cap only when the maximum cost is known before a call. |
 | 1 | Batch search and extraction, concurrency limits, caching, Tavily Advanced | Usage traces show repeated requests, long waits or insufficient search depth. |
 | 2 | An `academic` scope for arXiv, OpenAlex, Semantic Scholar and Crossref | Evaluations show that general web search misses relevant papers. |
-| 3 | Public Rust library, prebuilt binaries, HTTP server | Users need embedding, installation without a compiler or remote access. |
+| 3 | Prebuilt binaries, HTTP server | Users need installation without a compiler or remote access. |
 | Experiment | Parallel search, deduplication and rank fusion | A fixed query set shows enough improvement over sequential fallback to justify the extra cost. |
 
 Research applications handle question decomposition, evidence management,
