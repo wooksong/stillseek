@@ -3,7 +3,7 @@
 use crate::config::Account;
 use crate::fetch_plain;
 use crate::input::{FetchArgs, SearchArgs};
-use crate::ledger::{Balance, Ledger, Settlement, State, Status, fingerprint};
+use crate::ledger::{Balance, Ledger, Reservation, Settlement, State, Status, fingerprint};
 use crate::operation::Operation;
 use crate::providers::balance;
 use crate::providers::{Ctx, Hit, Page, ProviderId, SearchReq};
@@ -132,6 +132,33 @@ impl std::fmt::Display for Recovery {
             return write!(f, "No quota failures to clear.");
         }
         write!(f, "Cleared quota failures for {}.", self.cleared.join(", "))
+    }
+}
+
+// A library caller can drop the routing future (e.g. tokio::select! or
+// JoinHandle::abort) without ever signalling the operation's token. Only
+// guard the network await: all normal paths settle synchronously afterwards.
+struct InFlight<'a> {
+    ledger: &'a Ledger,
+    account: &'a Account,
+    ticket: Option<Reservation>,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        let Some(ticket) = self.ticket.take() else {
+            return;
+        };
+        let interrupted = Settlement::Failed(Signal::Transient, "request dropped".into());
+        if self
+            .ledger
+            .settle(ticket, &self.account.quota, Utc::now(), interrupted)
+            .is_err()
+        {
+            // There is no caller left to receive a database_error. The
+            // pending reservation still counts against the local limit.
+            tracing::warn!("could not settle dropped request");
+        }
     }
 }
 
@@ -453,7 +480,14 @@ impl Pool {
                     dispatched = true;
                     call(acc, key).await
                 };
-                let result = match op.wait(pending).await {
+                let mut in_flight = InFlight {
+                    ledger: &self.ledger,
+                    account: acc,
+                    ticket: Some(ticket),
+                };
+                let result = op.wait(pending).await;
+                let ticket = in_flight.ticket.take().expect("active reservation");
+                let result = match result {
                     Ok(result) => result,
                     Err(stop) => {
                         let outcome = if dispatched {

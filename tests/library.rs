@@ -222,6 +222,45 @@ async fn extraction_respects_the_chain_and_never_leaks_to_an_unselected_service(
 }
 
 #[tokio::test]
+async fn aborting_a_rust_task_settles_the_dispatched_request_without_fallback() {
+    use std::time::Duration;
+    let server = MockServer::start().await;
+    let dir = accounts(&server);
+    let client = StillSeek::builder()
+        .config(dir.path().join("config.toml"))
+        .providers(Tavily.or_else(Keenable))
+        .in_memory()
+        .build()
+        .unwrap();
+    let started = std::sync::Arc::new(tokio::sync::Notify::new());
+    let signal = started.clone();
+    Mock::given(path("/search"))
+        .respond_with(move |_: &wiremock::Request| {
+            signal.notify_one();
+            ResponseTemplate::new(503).set_delay(Duration::from_secs(30))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let task = tokio::spawn({
+        let client = client.clone();
+        async move { client.search(QUERY).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    let rows = client.status().unwrap();
+    assert_eq!(
+        (rows[0].requests, rows[0].used, rows[0].uncertain),
+        (1, 1, 1)
+    );
+    assert_eq!(rows[1].requests, 0);
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn tier_and_quota_only_rank_accounts_within_the_same_stage() {
     let server = MockServer::start().await;
     let dir = accounts(&server);
