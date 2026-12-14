@@ -2,6 +2,7 @@ use crate::{
     AccountStatus, CancellationToken, Error, ErrorCode, FetchRequest, FetchResponse, Recovery,
     SearchRequest, SearchResponse, config, ledger::Ledger, operation::Operation, pool::Pool,
 };
+use crate::{Providers, providers::ProviderId};
 use std::{path::PathBuf, sync::Arc};
 
 /// A reusable search client. Clones share the HTTP client, keys and ledger.
@@ -19,6 +20,7 @@ pub struct StillSeek {
 #[must_use]
 pub struct Builder {
     config: PathBuf,
+    order: Option<Vec<ProviderId>>,
     ledger: Option<PathBuf>,
     timeout_secs: u64,
 }
@@ -28,6 +30,20 @@ impl Builder {
     /// runs a shell command and `base_url` can redirect credentials.
     pub fn config(mut self, path: impl Into<PathBuf>) -> Self {
         self.config = path.into();
+        self
+    }
+
+    /// Restrict the pool to these providers, in the order written.
+    ///
+    /// Each selector uses all its enabled accounts from the same TOML file.
+    /// Within a stage, lower tiers then higher remaining local quotas win.
+    /// Providers without usable accounts are skipped. Duplicate selectors are
+    /// rejected at build time. An explicit chain never falls back to direct HTTP.
+    /// Without a chain, accounts compete across providers as in the CLI.
+    pub fn providers(mut self, providers: impl Providers) -> Self {
+        let mut order = Vec::new();
+        providers.append(&mut order);
+        self.order = Some(order);
         self
     }
 
@@ -60,8 +76,25 @@ impl Builder {
             ));
         }
         // TOML parser source excerpts can contain keys.
-        let accounts = config::load(&self.config)
+        let mut accounts = config::load(&self.config)
             .map_err(|e| Error::new(ErrorCode::ConfigError, e.to_string()))?;
+        if let Some(order) = &self.order {
+            for (i, provider) in order.iter().enumerate() {
+                if order[..i].contains(provider) {
+                    return Err(Error::new(
+                        ErrorCode::InvalidInput,
+                        format!("duplicate provider: {}", provider.name()),
+                    ));
+                }
+            }
+            accounts.retain_mut(|account| {
+                let Some(rank) = order.iter().position(|p| *p == account.provider) else {
+                    return false;
+                };
+                account.stage = rank;
+                true
+            });
+        }
         let ledger = match self.ledger {
             Some(path) => Ledger::open(&path).map_err(|_| {
                 Error::database("open", format!("cannot open ledger {}", path.display()))
@@ -70,7 +103,7 @@ impl Builder {
                 .map_err(|_| Error::database("open", "cannot create in-memory ledger"))?,
         };
         Ok(StillSeek {
-            pool: Arc::new(Pool::new(accounts, ledger)?),
+            pool: Arc::new(Pool::new(accounts, ledger, self.order.is_none())?),
             timeout_secs: self.timeout_secs,
             cancel: CancellationToken::new(),
         })
@@ -82,6 +115,7 @@ impl StillSeek {
     pub fn builder() -> Builder {
         Builder {
             config: config::default_config_path(),
+            order: None,
             ledger: Some(config::default_db_path()),
             timeout_secs: 90,
         }
@@ -108,8 +142,9 @@ impl StillSeek {
         self.pool.search(&request.into(), &self.operation()).await
     }
 
-    /// Extract a public HTTP(S) page. Unless [`FetchRequest::provider`] is
-    /// set, this may send the URL to several services and try direct HTTP.
+    /// Extract a public HTTP(S) page. This may send the URL to several
+    /// services. Direct HTTP is only tried when neither [`Builder::providers`]
+    /// nor [`FetchRequest::provider`] restricts the request.
     /// Treat all returned content as untrusted.
     pub async fn fetch(&self, request: impl Into<FetchRequest>) -> Result<FetchResponse, Error> {
         self.pool.fetch(&request.into(), &self.operation()).await

@@ -13,7 +13,7 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn pool(cfg: &str) -> Pool {
-    Pool::new(parse(cfg).unwrap(), Ledger::in_memory().unwrap()).unwrap()
+    Pool::new(parse(cfg).unwrap(), Ledger::in_memory().unwrap(), true).unwrap()
 }
 
 fn args(q: &str) -> SearchArgs {

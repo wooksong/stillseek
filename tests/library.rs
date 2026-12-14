@@ -1,5 +1,10 @@
 //! Public API only. Use local mock servers and isolated ledgers.
-use stillseek::{CancellationToken, ErrorCode, FetchRequest, SearchRequest, StillSeek};
+use serde_json::json;
+use stillseek::{
+    CancellationToken, ErrorCode, Failure, FetchRequest, Firecrawl, Keenable, OrElse, Outcome,
+    SearchRequest, SkipReason, Source, StillSeek, Tavily,
+};
+use wiremock::matchers::body_partial_json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 #[tokio::test]
@@ -74,4 +79,188 @@ fn builder_reports_invalid_timeouts_and_redacts_toml_errors() {
     };
     assert_eq!(err.code, ErrorCode::ConfigError);
     assert!(!format!("{err:?}").contains("test-secret"));
+}
+
+const QUERY: &str = "WAL + 체크포인트";
+
+fn accounts(server: &MockServer) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!(
+            r#"
+        [[account]]
+        provider = "keenable"
+        key = "backup-token"
+        base_url = "{base}"
+        tier = 1
+
+        [[account]]
+        provider = "tavily"
+        key = "primary-token"
+        base_url = "{base}"
+        tier = 9
+
+        [[account]]
+        provider = "firecrawl"
+        key = "last-token"
+        base_url = "{base}"
+        tier = 2
+    "#,
+            base = server.uri()
+        ),
+    )
+    .unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn explicit_order_survives_conflicting_tiers_and_reopening_the_ledger() {
+    let server = MockServer::start().await;
+    let dir = accounts(&server);
+    let builder = || {
+        StillSeek::builder()
+            .config(dir.path().join("config.toml"))
+            .ledger(dir.path().join("ledger.db"))
+    };
+    let chain: OrElse<Tavily, Keenable> = Tavily::new().or_else(Keenable::new());
+    assert_eq!(
+        builder().build().unwrap().status().unwrap()[0].account,
+        "keenable:default"
+    );
+    assert!(
+        matches!(builder().providers(chain.or_else(Tavily)).build(), Err(e) if e.code == ErrorCode::InvalidInput)
+    );
+    let open = || {
+        builder()
+            .providers(chain.or_else(Firecrawl::new()))
+            .build()
+            .unwrap()
+    };
+
+    Mock::given(path("/search"))
+        .and(body_partial_json(json!({"query":QUERY})))
+        .respond_with(ResponseTemplate::new(432))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1/search"))
+        .and(body_partial_json(json!({"query":QUERY})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results":[{"url":"https://example.org/", "title":"SQLite", "snippet":"WAL"}]
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let first = open().search(QUERY).await.unwrap();
+    assert_eq!(first.provider, "keenable");
+    assert_eq!(first.attempts.len(), 2);
+    assert_eq!(first.attempts[0].provider, "tavily");
+    assert!(matches!(
+        first.attempts[0].outcome,
+        Outcome::Failed {
+            reason: Failure::QuotaExhausted,
+            source: Source::ProviderResponse,
+            http_status: Some(432)
+        }
+    ));
+    assert!(matches!(first.attempts[1].outcome, Outcome::Success));
+    let client = open();
+    let next = client.search(QUERY).await.unwrap();
+    assert_eq!(next.results[0].title, "SQLite");
+    assert!(matches!(
+        next.attempts[0].outcome,
+        Outcome::Skipped {
+            reason: SkipReason::QuotaExhausted,
+            source: Source::CachedState,
+            ..
+        }
+    ));
+    let cleared = client.forget_failure("tavily").await.unwrap();
+    assert_eq!(cleared.cleared, ["tavily:default"]);
+    assert_eq!(open().status().unwrap()[0].status, "ok");
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn extraction_respects_the_chain_and_never_leaks_to_an_unselected_service() {
+    const URL: &str = "https://93.184.216.34/wal";
+    let server = MockServer::start().await;
+    let dir = accounts(&server);
+    let builder = || {
+        StillSeek::builder()
+            .config(dir.path().join("config.toml"))
+            .in_memory()
+    };
+    Mock::given(path("/extract"))
+        .and(body_partial_json(json!({"urls":[URL]})))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1/fetch"))
+        .and(body_partial_json(json!({"urls":[URL]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results":[{"url":URL,"content":"Checkpoint"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let only = builder().providers(Tavily::new()).build().unwrap();
+    let err = only.fetch(URL).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::FetchFailed);
+    assert_eq!(err.attempts.len(), 1);
+    let client = builder()
+        .providers(Tavily.or_else(Keenable))
+        .build()
+        .unwrap();
+    assert_eq!(client.status().unwrap().len(), 2);
+    let page = client.fetch(URL).await.unwrap();
+    assert_eq!(page.page.content, "Checkpoint");
+    assert_eq!(page.attempts[0].provider, "tavily");
+    assert_eq!(page.provider, "keenable");
+}
+
+#[tokio::test]
+async fn tier_and_quota_only_rank_accounts_within_the_same_stage() {
+    let server = MockServer::start().await;
+    let dir = accounts(&server);
+    let cfg = dir.path().join("config.toml");
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).open(&cfg).unwrap();
+    for (label, amount) in [("a", 1), ("b", 2)] {
+        writeln!(file,"[[account]]\nprovider='tavily'\nkey='demo-token'\nlabel='{label}'\ntier=8\nquota={{kind='once',amount={amount}}}\nbase_url='{}'",server.uri()).unwrap();
+    }
+    drop(file);
+    let client = StillSeek::builder()
+        .config(cfg)
+        .providers(Tavily.or_else(Keenable.or_else(Firecrawl)))
+        .in_memory()
+        .build()
+        .unwrap();
+    let order: Vec<_> = client
+        .status()
+        .unwrap()
+        .into_iter()
+        .map(|s| s.account)
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "tavily:b",
+            "tavily:a",
+            "tavily:default",
+            "keenable:default",
+            "firecrawl:default"
+        ]
+    );
+    Mock::given(path("/search"))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err = client.search(QUERY).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::RequestRejected);
+    assert_eq!(err.attempts.len(), 1);
+    assert_eq!(err.attempts[0].account, "tavily:b");
 }

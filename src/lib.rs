@@ -4,6 +4,7 @@
 //! routing and the local ledger with the StillSeek CLI and MCP server.
 
 mod body;
+mod chain;
 mod client;
 mod config;
 mod fetch_plain;
@@ -20,6 +21,7 @@ mod secret;
 mod signal;
 mod trace;
 
+pub use chain::*;
 pub use client::{Builder, StillSeek};
 pub use input::{FetchArgs as FetchRequest, SearchArgs as SearchRequest};
 pub use ledger::Balance;

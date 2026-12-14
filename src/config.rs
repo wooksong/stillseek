@@ -79,6 +79,8 @@ pub struct Account {
     pub base_url: Option<String>,
     pub quota: Quota,
     pub tier: u8,
+    /// All TOML accounts compete in stage zero unless the caller orders providers.
+    pub stage: usize,
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -146,6 +148,7 @@ pub fn parse(text: &str) -> Result<Vec<Account>> {
             base_url: cfg.base_url.clone(),
             quota: cfg.quota,
             tier: cfg.tier.unwrap_or_else(|| provider.default_tier()),
+            stage: 0,
         });
     }
     Ok(out)

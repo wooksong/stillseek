@@ -17,7 +17,8 @@ use std::time::Duration;
 pub struct Pool {
     pub accounts: Vec<Account>,
     pub ledger: Ledger,
-    pub http: reqwest::Client,
+    http: reqwest::Client,
+    allow_direct: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -143,7 +144,11 @@ enum Step<T> {
 }
 
 impl Pool {
-    pub fn new(accounts: Vec<Account>, ledger: Ledger) -> Result<Self, PoolError> {
+    pub fn new(
+        accounts: Vec<Account>,
+        ledger: Ledger,
+        allow_direct: bool,
+    ) -> Result<Self, PoolError> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -155,10 +160,11 @@ impl Pool {
             accounts,
             ledger,
             http,
+            allow_direct,
         })
     }
 
-    /// Accounts to try, best first: lower tier, then more quota left.
+    /// Preserve explicit stages; tier and remaining quota break ties within a stage.
     fn order(&self, want: impl Fn(&Account) -> bool) -> Vec<(&Account, Option<State>)> {
         let now = Utc::now();
         let mut list: Vec<_> = self
@@ -169,8 +175,9 @@ impl Pool {
             .collect();
         list.sort_by(|(a, sa), (b, sb)| {
             let left = |s: &Option<State>| s.as_ref().and_then(|s| s.remaining).unwrap_or(u64::MAX);
-            a.tier
-                .cmp(&b.tier)
+            a.stage
+                .cmp(&b.stage)
+                .then(a.tier.cmp(&b.tier))
                 .then(left(sb).cmp(&left(sa)))
                 .then(a.id.cmp(&b.id))
         });
@@ -318,7 +325,7 @@ impl Pool {
         };
         let (provider, account, mut page) = match found {
             Some(f) => f,
-            None if provider.is_some() => {
+            None if provider.is_some() || !self.allow_direct => {
                 if attempts.is_empty() {
                     return Err(PoolError::new(
                         ErrorCode::NoAccount,
