@@ -197,19 +197,25 @@ async fn verify(provider: &str, key: &str, mock: Option<&wiremock::MockServer>) 
         .as_str()
         .ok_or("missing page text")?
         .to_ascii_lowercase();
-    if page["url"] != article
-        || !["sqlite", "wal", "checkpoint"]
-            .iter()
-            .all(|term| text.contains(term))
-    {
-        return Err("SQLite WAL page URL or content did not match");
+    // A mismatched page can still cost credits. Finish the approved final
+    // lookup before failing, without printing a potentially signed URL.
+    let url_matches = page["url"] == article;
+    let text_matches = ["sqlite", "wal", "checkpoint"]
+        .iter()
+        .all(|term| text.contains(term));
+    eprintln!("extraction: exact URL match={url_matches}, WAL text match={text_matches}");
+    if !url_matches && page["url"] == "https://sqlite.org/wal.html" && article == ARTICLE {
+        eprintln!("extraction: SQLite URL differs only by the www prefix");
     }
-    eprintln!("extraction: passed");
     let (after, fetch_balance) = probe.snapshot(2, search_units + 1).await?;
     if provider == "keenable" {
-        if !(before > middle && middle > after)
-            || search_balance.and_then(|n| n.checked_sub(1)) != fetch_balance
-        {
+        let search_debit = before > middle;
+        let fetch_debit = middle > after;
+        let page_credit = search_balance.and_then(|n| n.checked_sub(1)) == fetch_balance;
+        eprintln!(
+            "billing: search decreased={search_debit}, extraction decreased={fetch_debit}, one-credit page delta={page_credit}"
+        );
+        if !search_debit || !fetch_debit || !page_credit {
             return Err("partial: check USD changes and per-page credits against the dashboard");
         }
         eprintln!(
@@ -220,6 +226,9 @@ async fn verify(provider: &str, key: &str, mock: Option<&wiremock::MockServer>) 
             return Err("partial: balance changes are delayed or do not match expected credits");
         }
         eprintln!("usage: search {search_units} credits, extraction 1 credit");
+    }
+    if !url_matches || !text_matches {
+        return Err("partial: SQLite WAL page URL or content did not match");
     }
     Ok(())
 }
