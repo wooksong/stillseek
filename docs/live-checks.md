@@ -49,6 +49,11 @@ Extraction cannot fall back to direct HTTP. The probe checks three
 search results and the URL and text of the SQLite WAL article. It checks
 local request counts, usage and uncertainty before and after refreshing.
 
+For this fixture only, the probe accepts both `https://www.sqlite.org/wal.html`
+and `https://sqlite.org/wal.html`. [Both served identical HTML](../ROADMAP.md#keenable).
+The text must still contain `sqlite`, `wal` and `checkpoint`. StillSeek does
+not rewrite URLs or treat other hosts with and without `www.` as equivalent.
+
 ## Record the result
 
 Record UTC date, revision, provider, search and extraction results, cost

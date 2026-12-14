@@ -8,7 +8,18 @@ use tokio::{
 };
 
 const ARTICLE: &str = "https://www.sqlite.org/wal.html";
+const ARTICLE_ALIAS: &str = "https://sqlite.org/wal.html";
 type Check<T = ()> = Result<T, &'static str>;
+
+// Only these two fixture URLs served identical HTML (see ROADMAP.md).
+// Never strip "www." from arbitrary provider URLs.
+fn matches_article(requested: &str, returned: &str) -> bool {
+    requested == returned
+        || matches!(
+            (requested, returned),
+            (ARTICLE, ARTICLE_ALIAS) | (ARTICLE_ALIAS, ARTICLE)
+        )
+}
 
 fn approved(value: &str) -> Check<&'static str> {
     ["tavily", "keenable", "firecrawl"]
@@ -201,14 +212,13 @@ async fn verify(provider: &str, key: &str, mock: Option<&wiremock::MockServer>) 
         .to_ascii_lowercase();
     // A mismatched page can still cost credits. Finish the approved final
     // lookup before failing, without printing a potentially signed URL.
-    let url_matches = page["url"] == article;
+    let url_matches = page["url"]
+        .as_str()
+        .is_some_and(|url| matches_article(article, url));
     let text_matches = ["sqlite", "wal", "checkpoint"]
         .iter()
         .all(|term| text.contains(term));
-    eprintln!("extraction: exact URL match={url_matches}, WAL text match={text_matches}");
-    if !url_matches && page["url"] == "https://sqlite.org/wal.html" && article == ARTICLE {
-        eprintln!("extraction: SQLite URL differs only by the www prefix");
-    }
+    eprintln!("extraction: accepted URL={url_matches}, WAL text match={text_matches}");
     let (after, fetch_balance) = probe.snapshot(2, search_units + 1).await?;
     // Provider billing is diagnostic only. Report each observation separately
     // without logging account balances or treating missing data as a match.

@@ -21,6 +21,26 @@ fn only_an_explicit_budget_selects_one_provider() {
 
 const PAGE: &str = "https://93.184.216.34/wal.html";
 
+#[test]
+fn only_the_two_sqlite_wal_urls_are_interchangeable() {
+    assert!(matches_article(ARTICLE, ARTICLE));
+    assert!(matches_article(ARTICLE, ARTICLE_ALIAS));
+    assert!(matches_article(ARTICLE_ALIAS, ARTICLE));
+    for other in [
+        "http://sqlite.org/wal.html",
+        "https://sqlite.org/other.html",
+        "https://sqlite.org/wal.html?other",
+        "https://sqlite.org.example.org/wal.html",
+    ] {
+        assert!(!matches_article(ARTICLE, other));
+    }
+    assert!(!matches_article(
+        "https://www.example.org/wal.html",
+        "https://example.org/wal.html"
+    ));
+    assert!(!matches_article(PAGE, ARTICLE_ALIAS));
+}
+
 #[derive(Clone, Copy)]
 enum Billing {
     Current,
