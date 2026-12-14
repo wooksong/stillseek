@@ -148,7 +148,7 @@ Providers with partial results or no recorded run are experimental.
 
 | Provider | Date (UTC) | Result | Outstanding check |
 |---|---|---|---|
-| Firecrawl | 2026-12-12 | Verified | None for the tested search and Markdown extraction. |
+| Firecrawl | 2026-12-14 | Verified | Search, Markdown extraction and team credit changes matched on `7e6edd7`. |
 | Tavily | 2026-12-13 | Partial | Search and extraction passed. Reconcile plan credit changes. |
 | Keenable | 2026-12-14 | Partial | The returned SQLite URL omitted `www.`. Reconcile the one-credit page delta with the organization balance. |
 | Exa | 2026-12-12 | Partial | Compare reported costs with the team balance. |
@@ -159,7 +159,17 @@ was the [SQLite WAL documentation](https://www.sqlite.org/wal.html).
 
 #### Firecrawl
 
-One search and one Markdown extraction each took a single Firecrawl call.
+**2026-12-14 UTC · `7e6edd7` · Verified.** Search returned three valid results.
+The Markdown contained `sqlite`, `wal` and `checkpoint`. Each operation took
+one Firecrawl attempt with no fallback. The adapter reports the requested URL,
+so this check does not independently establish the final redirect destination.
+
+Three CLI refreshes against `/v2/team/credit-usage` confirmed a two-credit
+decrease after search and a one-credit decrease after extraction. The local
+ledger counted 0 → 2 → 3 credits, two requests and no uncertain calls.
+The run used five API calls in total.
+
+**2026-12-12 UTC · Verified.** One search and one Markdown extraction each took a single Firecrawl call.
 The text contained `write-ahead logging` and `checkpoint`. Separate reads of
 `/v2/team/credit-usage` matched the ledger: two credits for the search and one
 for extraction. This run used separate reservation costs for the two operations.
@@ -231,7 +241,7 @@ not dollars. We did not check the team balance after the calls.
 - [x] Check local counters and provider observations before and after each operation. A delayed or contradictory balance is not a pass.
 - [ ] Reconcile Tavily plan credits for the [live procedure](docs/live-checks.md). Search and extraction passed on `83babe0`.
 - [ ] Resolve the SQLite URL mismatch and reconcile Keenable's organization balance. The page credit check passed on `5517b3b`.
-- [ ] Run it for Firecrawl, or separately verify Exa with team balance evidence.
+- [x] Verify Firecrawl or Exa with team balance evidence. Firecrawl passed on `7e6edd7`.
 
 Record the UTC date, revision, result by operation, cost units and balance
 source above. Keep credentials, account identifiers and raw responses private.
