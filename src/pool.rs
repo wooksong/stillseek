@@ -139,19 +139,19 @@ enum Step<T> {
 }
 
 impl Pool {
-    pub fn new(accounts: Vec<Account>, ledger: Ledger) -> Self {
+    pub fn new(accounts: Vec<Account>, ledger: Ledger) -> Result<Self, PoolError> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(30))
             .user_agent(concat!("stillseek/", env!("CARGO_PKG_VERSION")))
             .build()
-            .expect("http client");
-        Self {
+            .map_err(|_| PoolError::new(ErrorCode::ConfigError, "cannot initialize HTTP client"))?;
+        Ok(Self {
             accounts,
             ledger,
             http,
-        }
+        })
     }
 
     /// Accounts to try, best first: lower tier, then more quota left.

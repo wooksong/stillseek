@@ -114,7 +114,7 @@ fn open_pool(cli: &Cli) -> Result<Pool, PoolError> {
     let db = cli.db.clone().unwrap_or_else(config::default_db_path);
     let ledger = ledger::Ledger::open(&db)
         .map_err(|_| PoolError::database("open", format!("cannot open ledger {}", db.display())))?;
-    Ok(Pool::new(accounts, ledger))
+    Pool::new(accounts, ledger)
 }
 
 #[tokio::main]
