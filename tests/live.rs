@@ -71,18 +71,17 @@ impl Probe<'_> {
 
     // A local status read before each refresh preserves Keenable's per-call
     // observation before the organization USD snapshot replaces it.
-    async fn snapshot(&self, requests: u64, used: u64) -> Check<(f64, Option<u64>)> {
+    async fn snapshot(&self, requests: u64, used: u64) -> Check<(Option<f64>, Option<u64>)> {
         let local = self.cli(&["status"]).await?;
         let mut call_balance = None;
         if self.provider == "keenable" && requests != 0 {
             let b = &local[0]["balances"][0];
-            if b["source"] != "provider_response"
-                || b["unit"] != "credits"
-                || b["scope"] != "organization"
+            if b["source"] == "provider_response"
+                && b["unit"] == "credits"
+                && b["scope"] == "organization"
             {
-                return Err("missing Keenable response credits");
+                call_balance = b["remaining"].as_u64();
             }
-            call_balance = Some(b["remaining"].as_u64().ok_or("invalid Keenable credits")?);
         }
         if requests != 0 {
             sleep(self.lookup_delay).await;
@@ -105,7 +104,8 @@ impl Probe<'_> {
             }
         }
         if refreshed[0]["refresh"] != "updated" {
-            return Err("balance lookup unavailable");
+            // Don't compare a cached snapshot after a failed refresh.
+            return Ok((None, call_balance));
         }
         let remaining = refreshed[0]["balances"]
             .as_array()
@@ -114,8 +114,7 @@ impl Probe<'_> {
                     b["scope"] == scope && b["unit"] == unit && b["source"] == "provider_lookup"
                 })
             })
-            .and_then(|b| b["remaining"].as_f64())
-            .ok_or("required balance scope unavailable")?;
+            .and_then(|b| b["remaining"].as_f64());
         Ok((remaining, call_balance))
     }
 
@@ -154,7 +153,10 @@ async fn verify(provider: &str, key: &str, mock: Option<&wiremock::MockServer>) 
         lookup_delay,
     };
     let (before, _) = probe.snapshot(0, 0).await?;
-    if before <= 0.0 || (provider != "keenable" && before < (search_units + 1) as f64) {
+    // The owner must confirm the test budget independently. Stop on a
+    // reported shortfall; an unavailable observation is not a zero balance.
+    if before.is_some_and(|n| n <= 0.0 || (provider != "keenable" && n < (search_units + 1) as f64))
+    {
         return Err("insufficient reported balance");
     }
     let search = probe
@@ -185,7 +187,7 @@ async fn verify(provider: &str, key: &str, mock: Option<&wiremock::MockServer>) 
     }
     eprintln!("search: passed");
     let (middle, search_balance) = probe.snapshot(1, search_units).await?;
-    if middle <= 0.0 || search_balance == Some(0) {
+    if middle.is_some_and(|n| n <= 0.0) || search_balance == Some(0) {
         return Err("no balance remaining for extraction");
     }
     let fetch = probe
@@ -208,24 +210,34 @@ async fn verify(provider: &str, key: &str, mock: Option<&wiremock::MockServer>) 
         eprintln!("extraction: SQLite URL differs only by the www prefix");
     }
     let (after, fetch_balance) = probe.snapshot(2, search_units + 1).await?;
+    // Provider billing is diagnostic only. Report each observation separately
+    // without logging account balances or treating missing data as a match.
+    let report = |label: &str, matched: Option<bool>| {
+        let result = match matched {
+            Some(true) => "matched",
+            Some(false) => "not reconciled",
+            None => "unavailable",
+        };
+        eprintln!("billing (optional): {label}: {result}");
+    };
+    let debit = |start: Option<f64>, end: Option<f64>, units: u64| {
+        start.zip(end).map(|(a, b)| {
+            if provider == "keenable" {
+                a > b
+            } else {
+                a - b == units as f64
+            }
+        })
+    };
+    report("search", debit(before, middle, search_units));
+    report("extraction", debit(middle, after, 1));
     if provider == "keenable" {
-        let search_debit = before > middle;
-        let fetch_debit = middle > after;
-        let page_credit = search_balance.and_then(|n| n.checked_sub(1)) == fetch_balance;
-        eprintln!(
-            "billing: search decreased={search_debit}, extraction decreased={fetch_debit}, one-credit page delta={page_credit}"
+        report(
+            "one-credit page delta",
+            search_balance
+                .zip(fetch_balance)
+                .map(|(a, b)| a.checked_sub(1) == Some(b)),
         );
-        if !search_debit || !fetch_debit || !page_credit {
-            return Err("partial: check USD changes and per-page credits against the dashboard");
-        }
-        eprintln!(
-            "usage: organization USD decreased after both calls; extraction used one response credit"
-        );
-    } else {
-        if before - middle != search_units as f64 || middle - after != 1.0 {
-            return Err("partial: balance changes are delayed or do not match expected credits");
-        }
-        eprintln!("usage: search {search_units} credits, extraction 1 credit");
     }
     if !url_matches || !text_matches {
         return Err("partial: SQLite WAL page URL or content did not match");

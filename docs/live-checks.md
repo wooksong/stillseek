@@ -17,7 +17,12 @@ keys are present. A passing rehearsal is not a live verification.
 3. Set only the selected key in the shell using a secret manager. Never put
    it in the command line, the repository, a CI variable or a test report.
 
-| Provider | Key variable | Lookup | Evidence checked |
+Balance observations are optional. The owner must confirm the test budget
+in advance even when the API reports a positive balance. An explicit
+shortfall stops the probe to protect the account; missing data is not a
+shortfall. A lookup does not authorize spending.
+
+| Provider | Key variable | Lookup | Optional comparison |
 |---|---|---|---|
 | Tavily | `TAVILY_API_KEY` | `/usage` | Plan balance down one credit after each operation. |
 | Keenable | `KEENABLE_API_KEY` | `/v1/billing` | Organization USD down after each operation; per-page remaining credits one below the search response. |
@@ -52,8 +57,12 @@ units, lookup source and any discrepancy in the
 identifiers, keys or balances. Local units for Keenable and Tavily are
 requests, not money. A decrease in USD doesn't identify the funding source.
 
-The probe waits eight seconds before each post-call lookup. Usage can lag
-longer. Mark the run **Partial** if a lookup fails or disagrees, the URL
-differs or the dashboard doesn't confirm usage. Check the dashboard before
-authorizing another run. Never force an invalid key or exhaustion against
-a real account. Use [mock routing tests](../tests/routing.rs) instead.
+Mark the functional check **Verified** when the required search, page URL
+and content, route and local counters pass. A wrong page or a ledger error
+still fails the check. Record billing separately as **matched**, **not
+reconciled** or **unavailable**. The probe waits eight seconds before each
+post-call lookup. Usage may lag longer. Missing, delayed or inconsistent
+provider balances never block a release or require another paid operation.
+
+Never force an invalid key or exhaustion against a real account. Use
+[mock routing tests](../tests/routing.rs) instead.
