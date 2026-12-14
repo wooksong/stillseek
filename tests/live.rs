@@ -1,5 +1,7 @@
 //! P0 release checks. The only path to a real endpoint is the ignored test.
 //! Keep failures static: no child output, credentials, balances or URLs in panics.
+#![cfg(feature = "cli")]
+
 use serde_json::Value;
 use std::{env, time::Duration};
 use tokio::{

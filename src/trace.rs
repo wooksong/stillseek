@@ -242,6 +242,7 @@ impl fmt::Display for Outcome {
 }
 
 /// A successful route ends with the winning account, already named in the header.
+#[cfg(feature = "cli")]
 pub fn route(attempts: &[Attempt], verbose: bool) -> String {
     let mut result = String::new();
     let Some((last, previous)) = attempts.split_last() else {

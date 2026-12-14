@@ -29,6 +29,8 @@ jobs:
         run: cargo +stable clippy --locked --all-targets -- -D warnings
       - name: Test without provider keys
         run: cargo +stable test --locked
+      - name: Test the library without CLI and MCP dependencies
+        run: cargo +stable test --locked --no-default-features --test library
       - name: Install from the checkout
         run: cargo +stable install --locked --path . --root .ci-install
       - name: Check the installed CLI

@@ -34,6 +34,7 @@ pub use tokio_util::sync::CancellationToken;
 pub use trace::{Attempt, Budget, Failure, Outcome, SkipReason, Source};
 
 // Binary-only glue. Do not expose the pool, database or credential readers.
+#[cfg(feature = "cli")]
 #[doc(hidden)]
 pub mod cli {
     use crate::providers;

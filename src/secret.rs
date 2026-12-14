@@ -153,7 +153,7 @@ pub fn keyring_get(id: &str) -> Result<String, String> {
 
 /// Uses `security -i` and feeds the command on stdin, so the key never shows up
 /// in the process list as an argument.
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "cli", target_os = "macos"))]
 pub fn keyring_set(id: &str, key: &str) -> Result<(), String> {
     use std::io::Write;
     let line = format!(
@@ -188,7 +188,7 @@ pub fn keyring_set(id: &str, key: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "cli", target_os = "macos"))]
 pub fn keyring_delete(id: &str) -> Result<(), String> {
     let out = std::process::Command::new("/usr/bin/security")
         .args(["delete-generic-password", "-s", SERVICE, "-a", id])
@@ -202,7 +202,7 @@ pub fn keyring_delete(id: &str) -> Result<(), String> {
 }
 
 /// Double-quoted for `security -i`, which splits lines like a shell.
-#[cfg(target_os = "macos")]
+#[cfg(all(any(feature = "cli", test), target_os = "macos"))]
 fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -237,12 +237,12 @@ pub fn keyring_get(id: &str) -> Result<String, String> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(feature = "cli", not(target_os = "macos")))]
 pub fn keyring_set(id: &str, key: &str) -> Result<(), String> {
     entry(id)?.set_password(key).map_err(|e| store_hint(&e))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(feature = "cli", not(target_os = "macos")))]
 pub fn keyring_delete(id: &str) -> Result<(), String> {
     match entry(id)?.delete_credential() {
         Ok(()) => Ok(()),

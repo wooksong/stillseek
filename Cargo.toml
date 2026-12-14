@@ -5,26 +5,38 @@ repository = "https://github.com/wooksong/stillseek"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["cli"]
+cli = [
+    "dep:clap", "dep:rmcp", "dep:rpassword", "dep:schemars",
+    "dep:tracing-subscriber", "tokio/signal",
+]
+
+[[bin]]
+name = "stillseek"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
 anyhow = "1.0.105"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { optional = true, version = "4.6.10", features = ["derive"] }
 html2text = "0.17.4"
 httpdate = "1.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls"] }
-rmcp = { version = "3.13.0", features = ["server", "transport-io", "macros"] }
-rpassword = "7"
+rmcp = { optional = true, version = "3.13.0", features = ["server", "transport-io", "macros"] }
+rpassword = { optional = true, version = "7" }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-schemars = "1.2.3"
+schemars = { optional = true, version = "1.2.3" }
 sha2 = "0.11.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "process", "signal", "net"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time", "process", "net", "sync"] }
 tokio-util = "0.7.20"
 toml = "1.2.3"
 tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tracing-subscriber = { optional = true, version = "0.3.23", features = ["env-filter"] }
 url = "2.5.9"
 
 [dev-dependencies]
