@@ -150,7 +150,7 @@ Providers with partial results or no recorded run are experimental.
 |---|---|---|---|
 | Firecrawl | 2026-12-12 | Verified | None for the tested search and Markdown extraction. |
 | Tavily | 2026-12-13 | Partial | Search and extraction passed. Reconcile plan credit changes. |
-| Keenable | 2026-12-12 | Partial | Check the returned URL and reconcile extraction credits after the parser fix. |
+| Keenable | 2026-12-14 | Partial | The returned SQLite URL omitted `www.`. Reconcile the one-credit page delta with the organization balance. |
 | Exa | 2026-12-12 | Partial | Compare reported costs with the team balance. |
 
 Each run used an isolated ledger and a single provider. A successful search
@@ -187,7 +187,21 @@ readings alone cannot establish the cost. This run predates the routing trace.
 
 #### Keenable
 
-An initial HTTP 401 produced `key_rejected` and disabled the temporary account.
+**2026-12-14 UTC · `5517b3b` · Partial.** Search returned three valid results.
+Search and extraction each took one Keenable attempt. The page contained
+`sqlite`, `wal` and `checkpoint`. The returned URL was `https://sqlite.org/wal.html`,
+not the requested `https://www.sqlite.org/wal.html`. Only the `www.` prefix
+changed. The strict URL check remains open.
+
+The isolated ledger counted 0 → 1 → 2 requests with no uncertain calls.
+The extraction result reported one fewer remaining credit than the search
+response. All three `/v1/billing` lookups succeeded. The organization USD
+balance decreased after search but did not decrease again at the check eight
+seconds after extraction. That does not establish whether extraction was free
+or billing was delayed. Check the dashboard before another run. The probe
+used exactly the five approved calls.
+
+**2026-12-12 UTC · Partial.** An initial HTTP 401 produced `key_rejected` and disabled the temporary account.
 A new key and a separate ledger produced one successful search and one
 successful extraction without fallback. The search used one free credit and
 the reported balance matched the ledger. The page contained `sqlite`, `wal`
@@ -216,7 +230,7 @@ not dollars. We did not check the team balance after the calls.
 - [x] Rehearse with [mock providers](tests/live/mock.rs), a temporary config and a fresh ledger. Validate titles, URLs, snippets, page text, the chosen provider and a single successful attempt. Never count direct HTTP as extraction.
 - [x] Check local counters and provider observations before and after each operation. A delayed or contradictory balance is not a pass.
 - [ ] Reconcile Tavily plan credits for the [live procedure](docs/live-checks.md). Search and extraction passed on `83babe0`.
-- [ ] Run it for Keenable and reconcile the returned URL and per-page credit change.
+- [ ] Resolve the SQLite URL mismatch and reconcile Keenable's organization balance. The page credit check passed on `5517b3b`.
 - [ ] Run it for Firecrawl, or separately verify Exa with team balance evidence.
 
 Record the UTC date, revision, result by operation, cost units and balance
