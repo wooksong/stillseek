@@ -302,8 +302,9 @@ crates.io release. Recheck the final package after adding the license.
 
 ### M4.2 · Packaging and publication
 
-- [ ] **Owner decision:** Choose a license and target operating systems. Document how `search-pool` users can migrate config paths, environment variables, keyring entries and the ledger. Verify that usage and exhaustion records survive migration.
-- [ ] Add a description, repository, README, license and tested minimum Rust version to `Cargo.toml`. Include the license file, changelog and instructions for installation, configuration, MCP integration and troubleshooting.
+- [x] Dual-license StillSeek under `MIT OR Apache-2.0`. Include both license texts in the crate.
+- [ ] **Owner decision:** Choose target operating systems. Document how `search-pool` users can migrate config paths, environment variables, keyring entries and the ledger. Verify that usage and exhaustion records survive migration.
+- [ ] Verify the package description, repository and README. Set a tested minimum Rust version in `Cargo.toml`. Include a changelog and instructions for installation, configuration, MCP integration and troubleshooting.
 - [ ] Check repository and crates.io permissions and recheck the crate name just before publishing. From a clean release commit, inspect `cargo package --list --locked` for private config, databases, keys and logs. Pass `cargo publish --dry-run --locked`. Test both a Rust consumer and a CLI installation against the unpacked crate.
 - [ ] **Only after explicit release approval**, tag the tested commit and publish to crates.io. Create a GitHub Release from the same tag with the supported features, known limitations and installation command.
 - [ ] In a clean install directory, run `cargo install stillseek --version '=0.1.0' --locked`. Retest the CLI and stdio MCP server. Document how to yank a broken release, publish a fix and notify users.

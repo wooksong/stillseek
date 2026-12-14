@@ -416,3 +416,8 @@ installs the CLI from the checkout and runs the installed `stillseek --help`.
 The default tests need no API keys. [Live checks](docs/live-checks.md) require
 an approved account and call budget. The [release roadmap](ROADMAP.md) lists
 planned work and [results from tests against real provider APIs](ROADMAP.md#live-checks).
+
+## License
+
+You may use StillSeek under either the [MIT License](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option.
