@@ -76,7 +76,7 @@ spending controls with the provider.
 **Passed on Linux, 2026-12-13 UTC.** The checks below use mock providers,
 not live accounts. See [account recovery](README.md#after-a-top-up) and
 [the interface contract](docs/interfaces.md#status). The Rust method is
-internal to the pool until M4.1 exposes `forget_failure()`.
+now public as `StillSeek::forget_failure()` (M4.1).
 
 ### M2.1 · Ledger accuracy
 
@@ -275,10 +275,10 @@ check open. Mock results cannot substitute for a real API test.
 
 ### M4.1 · Public Rust API
 
-- [ ] Add `src/lib.rs` to the existing `stillseek` package. Share the routing loop, failure memory and ledger with the CLI and MCP server. Keep transport and storage details private.
-- [ ] Support explicit provider composition with `a.or_else(b)` returning `OrElse<A, B>`. Try the left side first. Rank accounts within each stage, never across stages. Keep the existing tier and remaining-quota order for configuration-driven pools.
-- [ ] Expose async search and extraction, typed results and errors, ordered routing traces, local status and `forget_failure()`. Let callers choose the ledger shared across runs. Balance lookup remains optional.
-- [ ] Add rustdoc examples and an external consumer test. Exercise the public API without credentials against mock providers. Keep the CLI and MCP regression suites passing.
+- [x] Add `src/lib.rs` to the existing `stillseek` package. Share the routing loop, failure memory and ledger with the CLI and MCP server. Keep transport and storage details private.
+- [x] Support explicit provider composition with `a.or_else(b)` returning `OrElse<A, B>`. Try the left side first. Rank accounts within each stage, never across stages. Keep the existing tier and remaining-quota order for configuration-driven pools.
+- [x] Expose async search and extraction, typed results and errors, ordered routing traces, local status and `forget_failure()`. Let callers choose the ledger shared across runs. Balance lookup remains optional.
+- [x] Add rustdoc examples and an external consumer test. Exercise the public API without credentials against mock providers. Keep the CLI and MCP regression suites passing.
 
 **Acceptance test:** In a separate Rust project, compose `a.or_else(b)` with
 `b` in a higher-priority tier. Confirm that `a` is called first and that `b`
@@ -286,6 +286,19 @@ receives the same query only after `a` reports exhaustion. Reopen the ledger and
 that the next search skips the exhausted account without calling it. The trace
 must distinguish the initial failure from the later skip. Verify that the CLI
 and MCP server see the same failure memory.
+
+**Passed on Linux, 2026-12-14 UTC · `b581aa3`.** The default build passed
+99 tests including two rustdoc examples. With default features disabled,
+63 passed. The real API probe stayed disabled. Formatting, Clippy and
+rustdoc checks passed. See [library tests](tests/library.rs) and the
+[cross-interface recovery test](tests/routing.rs).
+
+A separate project built the [README example](README.md#rust-library)
+against the unpacked local crate with default features disabled. The mock
+server saw Tavily → Brave, then only Brave on restart, even though Brave had
+the better tier. The CLI and stdio MCP server installed from that package
+reported the same ledger state. This was a local debug install, not a
+crates.io release. Recheck the final package after adding the license.
 
 ### M4.2 · Packaging and publication
 
