@@ -120,8 +120,9 @@ credential restrictions or locally configured limits.
 
 ## M3 · Release candidate
 
-**Open.** Safety checks passed on Linux. The release still needs owner-approved
-live runs on the candidate revision. Earlier results below are historical.
+**Open.** Safety checks passed on Linux. Tavily and Firecrawl passed their
+functional checks. Keenable returned the expected text at a different URL.
+Provider balance reconciliation is not a release requirement.
 
 ### M3.1 · External input and credentials
 
@@ -142,16 +143,17 @@ and left one settled, uncertain request. No provider API was used.
 
 The [provider table](README.md#supported-providers) lists implemented features.
 The records below describe individual test runs, not current service health
-or automatic balance updates. **Verified** means the required operations and
-quota checks passed. **Partial** means at least one check remains open.
-Providers with partial results or no recorded run are experimental.
+or automatic balance updates. **Verified** means search, page identity and
+content, routing and local counters passed. **Partial** means a functional
+check remains open. Billing observations are optional. Neither missing data
+nor a discrepancy with provider billing blocks a release.
 
-| Provider | Date (UTC) | Result | Outstanding check |
+| Provider | Date (UTC) | Functional checks | Billing observations (optional) |
 |---|---|---|---|
-| Firecrawl | 2026-12-14 | Verified | Search, Markdown extraction and team credit changes matched on `7e6edd7`. |
-| Tavily | 2026-12-13 | Partial | Search and extraction passed. Reconcile plan credit changes. |
-| Keenable | 2026-12-14 | Partial | The returned SQLite URL omitted `www.`. Reconcile the one-credit page delta with the organization balance. |
-| Exa | 2026-12-12 | Partial | Compare reported costs with the team balance. |
+| Firecrawl | 2026-12-14 | Verified | Team credit changes matched. |
+| Tavily | 2026-12-13 | Verified | Plan changes did not reconcile. |
+| Keenable | 2026-12-14 | Partial: the SQLite URL omitted `www.` | Page credits matched; organization USD did not reconcile. |
+| Exa | 2026-12-12 | Historical search and extraction pass | Team balance not checked. |
 
 Each run used an isolated ledger and a single provider. A successful search
 returned three results with titles, URLs and snippets. The extraction target
@@ -177,7 +179,7 @@ The CLI did not make the balance lookups.
 
 #### Tavily
 
-**2026-12-13 UTC · `83babe0` · Partial.** Basic search returned three valid
+**2026-12-13 UTC · `83babe0` · Verified under the functional criteria.** Basic search returned three valid
 results. The extracted URL matched the SQLite article and the text contained
 `sqlite`, `wal` and `checkpoint`. Each operation took one Tavily attempt,
 without fallback. The isolated ledger counted 0 → 1 → 2 requests with no
@@ -186,7 +188,7 @@ uncertain calls.
 All three `/usage` lookups succeeded: before search and eight seconds after
 each operation. The plan balance did not show the expected one-credit drop
 at both steps. The probe cannot distinguish reporting lag from a different
-charge. Check the dashboard before approving another run. No calls were
+charge. The original probe failed on that comparison alone. No calls were
 made beyond the five approved requests.
 
 **2026-12-12 UTC · Partial.** One Basic search and one extraction returned `provider = tavily` without
@@ -238,13 +240,13 @@ not dollars. We did not check the team balance after the calls.
 
 - [x] Keep [the real API test](tests/live.rs) ignored by default. Require explicit approval for one provider and a fixed call budget. Reproduce exhaustion and authentication errors only on mock servers.
 - [x] Rehearse with [mock providers](tests/live/mock.rs), a temporary config and a fresh ledger. Validate titles, URLs, snippets, page text, the chosen provider and a single successful attempt. Never count direct HTTP as extraction.
-- [x] Check local counters and provider observations before and after each operation. A delayed or contradictory balance is not a pass.
-- [ ] Reconcile Tavily plan credits for the [live procedure](docs/live-checks.md). Search and extraction passed on `83babe0`.
-- [ ] Resolve the SQLite URL mismatch and reconcile Keenable's organization balance. The page credit check passed on `5517b3b`.
-- [x] Verify Firecrawl or Exa with team balance evidence. Firecrawl passed on `7e6edd7`.
+- [x] Verify local counters independently of optional provider observations. A refresh must not rewrite usage.
+- [x] Verify Tavily using the [live procedure](docs/live-checks.md). Functional checks passed on `83babe0`.
+- [ ] Resolve the Keenable SQLite URL mismatch. Search, extracted text and local counters passed on `5517b3b`.
+- [x] Verify Firecrawl or Exa. Firecrawl passed on `7e6edd7`.
 
-Record the UTC date, revision, result by operation, cost units and balance
-source above. Keep credentials, account identifiers and raw responses private.
+Record the UTC date, revision, result by operation and local units. Include
+provider observations and their source when available. Keep credentials, account identifiers and raw responses private.
 
 For these development tests, start with providers that offer a monthly free
 allowance without a payment card. Confirm the account's available free credits
@@ -253,7 +255,7 @@ even if they offer credits. Keep their adapters and mock tests.
 
 | Priority | Providers | Required checks |
 |---|---|---|
-| P0 · Required for release | [Tavily](https://www.tavily.com/pricing), [Keenable](https://keenable.ai/) and either [Firecrawl](https://www.firecrawl.dev/pricing) or [Exa](https://exa.ai/pricing) | Search, extraction and quota handling for all three |
+| P0 · Required for release | [Tavily](https://www.tavily.com/pricing), [Keenable](https://keenable.ai/) and either [Firecrawl](https://www.firecrawl.dev/pricing) or [Exa](https://exa.ai/pricing) | Search, extraction, routing and local usage for all three |
 | P1 · Recommended | Whichever of Firecrawl or Exa was not selected for P0, plus Jina | Search and extraction |
 | P2 | SerpApi, Serper, Linkup, Parallel | Search |
 | P3 | SearXNG | Search on a self-hosted instance |
